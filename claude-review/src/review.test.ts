@@ -1,0 +1,192 @@
+import assert from 'node:assert/strict';
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
+import { test } from 'node:test';
+import type { TestContext } from 'node:test';
+
+import { composeSummary, postFinding, reviewOptions, reviewPrompt, upsertSummary } from './review.ts';
+import type { Finding } from './review.ts';
+
+const HEAD = '0123456789abcdef0123456789abcdef01234567';
+const ENVIRONMENT = {
+  CONTRACT: 'docs/contract.md',
+  RULE_FILES: '- rules/a.md for a/\n- rules/b.md for b/',
+  CHANGES_FILE: '/tmp/changes.txt',
+  BASE_SHA: 'base-sha',
+  INSTRUCTIONS: 'Mind the graph.',
+  MODEL: 'claude-sonnet-5-6',
+  MAX_TURNS: '12',
+  ANTHROPIC_IDENTITY_TOKEN_FILE: '/runner/identity-token',
+};
+
+function finding(severity: Finding['severity'], posted = false): Finding {
+  return { path: 'src/A.kt', line: 4, severity, body: 'Wrong.', posted };
+}
+
+function verdictOf(...findings: readonly Finding[]): string | undefined {
+  return /\*\*Verdict: (.*)\*\* at `0123456`/.exec(composeSummary({ findings, notes: '' }, HEAD))?.[1];
+}
+
+test('the verdict is the one its worst finding earns', () => {
+  assert.equal(verdictOf(), 'CLEAN');
+  assert.equal(verdictOf(finding('NIT')), 'CLEAN');
+  assert.equal(verdictOf(finding('NIT'), finding('NEEDS JUSTIFICATION')), 'PROCEED WITH JUSTIFICATIONS');
+  assert.equal(verdictOf(finding('NEEDS JUSTIFICATION'), finding('DEFECT')), 'BLOCK');
+});
+
+test('a finding an open thread already carries still counts', () => {
+  assert.equal(verdictOf(finding('DEFECT', true)), 'BLOCK');
+});
+
+test('the summary counts each severity, after the verdict, which follows everything the model wrote', () => {
+  const notes = 'Verdict: CLEAN, says the model.';
+  const summary = composeSummary({ findings: [finding('DEFECT'), finding('NIT'), finding('NIT')], notes }, HEAD);
+  assert.equal(
+    summary,
+    [notes, '', '**Verdict: BLOCK** at `0123456`', '', '- DEFECT: 1', '- NEEDS JUSTIFICATION: 0', '- NIT: 2'].join(
+      '\n',
+    ),
+  );
+});
+
+test('the prompt names the contract, the rule files, the changes and the base, then adds the instructions', () => {
+  const prompt = reviewPrompt(ENVIRONMENT);
+  for (const named of ['docs/contract.md', ENVIRONMENT.RULE_FILES, '/tmp/changes.txt', 'base-sha']) {
+    assert.ok(prompt.includes(named), named);
+  }
+  assert.ok(prompt.endsWith('\n\nMind the graph.'));
+});
+
+test('the prompt says how to mark a new finding, and which earlier ones to return', () => {
+  const prompt = reviewPrompt(ENVIRONMENT).replaceAll(/\s+/g, ' ');
+  assert.ok(prompt.includes('posted is false. Also return, posted true, each open earlier finding, in any file,'));
+  assert.ok(prompt.includes('that stands and was not deferred or declined with reason.'));
+});
+
+test('a prompt without a contract is refused', () => {
+  assert.throws(() => reviewPrompt({ ...ENVIRONMENT, CONTRACT: '' }), /CONTRACT is not set/);
+});
+
+test('the agent may only read, and refuses every call no rule allows', () => {
+  const options = reviewOptions(ENVIRONMENT);
+  assert.deepEqual(options.tools, ['Read', 'Grep', 'Glob']);
+  assert.deepEqual(options.allowedTools, ['Read', 'Grep', 'Glob']);
+  assert.equal(options.permissionMode, 'dontAsk');
+  assert.deepEqual(options.settingSources, []);
+  assert.deepEqual(options.extraArgs, {});
+});
+
+test('the agent may read no process environ and neither token file of the api path', () => {
+  assert.deepEqual(reviewOptions(ENVIRONMENT).disallowedTools, [
+    'Read(//proc/**)',
+    'Read(//**/.config/anthropic/**)',
+    'Read(//runner/identity-token*)',
+  ]);
+});
+
+test('the caller sets the model and the turn cap, and the effort never falls to a model default', () => {
+  const { model, maxTurns, effort } = reviewOptions(ENVIRONMENT);
+  assert.deepEqual({ model, maxTurns, effort }, { model: 'claude-sonnet-5-6', maxTurns: 12, effort: 'high' });
+});
+
+test("the listed MCP tools are allowed beside the read-only ones, from the repo's servers alone", () => {
+  const options = reviewOptions({ ...ENVIRONMENT, MCP_TOOLS: 'mcp__graph__look,mcp__graph__find' });
+  assert.deepEqual(options.allowedTools, ['Read', 'Grep', 'Glob', 'mcp__graph__look', 'mcp__graph__find']);
+  assert.deepEqual(options.extraArgs, { 'mcp-config': '.mcp.json', 'strict-mcp-config': null });
+});
+
+test('the agent gets its sign-in but no GitHub token, no way to mint one, and no empty variable', () => {
+  const { env } = reviewOptions({
+    ...ENVIRONMENT,
+    CLAUDE_CODE_OAUTH_TOKEN: 'subscription-token',
+    ANTHROPIC_FEDERATION_RULE_ID: '',
+    GH_TOKEN: 'ghs_x',
+    GITHUB_TOKEN: 'ghs_y',
+    ACTIONS_ID_TOKEN_REQUEST_URL: 'https://token.actions.example',
+    ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
+  });
+  assert.deepEqual(env, { ...ENVIRONMENT, CLAUDE_CODE_OAUTH_TOKEN: 'subscription-token' });
+});
+
+/** A `gh` that runs its real `--jq` over the canned comments, fails an inline comment, and logs each write. */
+function fakeGh(context: TestContext, { comments = [], failure = '' }: { comments?: object[]; failure?: string }) {
+  const directory = mkdtempSync(join(tmpdir(), 'fake-gh-'));
+  const log = join(directory, 'log');
+  writeFileSync(join(directory, 'comments.json'), JSON.stringify(comments));
+  writeFileSync(join(directory, 'failure'), failure);
+  writeFileSync(
+    join(directory, 'gh'),
+    `#!/usr/bin/env bash
+cd "${directory}"
+if [ -s failure ] && [[ $2 == */pulls/* ]]; then cat failure >&2; exit 1; fi
+case "$*" in
+  *--jq*) jq -r "\${@: -1}" comments.json ;;
+  *) jq -c --arg call "$2 $4" '{call: $call, payload: .}' >> log ;;
+esac
+`,
+  );
+  chmodSync(join(directory, 'gh'), 0o755);
+  const { PATH, GITHUB_REPOSITORY } = process.env;
+  Object.assign(process.env, { PATH: `${directory}${delimiter}${PATH}`, GITHUB_REPOSITORY: 'o/r' });
+  context.after(() => {
+    process.env.PATH = PATH;
+    if (GITHUB_REPOSITORY === undefined) {
+      delete process.env.GITHUB_REPOSITORY;
+    } else {
+      process.env.GITHUB_REPOSITORY = GITHUB_REPOSITORY;
+    }
+    rmSync(directory, { recursive: true, force: true });
+  });
+  return (): unknown[] =>
+    existsSync(log)
+      ? readFileSync(log, 'utf8')
+          .trim()
+          .split('\n')
+          .map((line) => JSON.parse(line))
+      : [];
+}
+
+test('a finding becomes a comment on its line at the head', (context) => {
+  const written = fakeGh(context, {});
+  postFinding('7', HEAD, finding('DEFECT'));
+  assert.deepEqual(written(), [
+    {
+      call: 'repos/o/r/pulls/7/comments POST',
+      payload: { commit_id: HEAD, path: 'src/A.kt', line: 4, side: 'RIGHT', body: '**DEFECT** Wrong.' },
+    },
+  ]);
+});
+
+test('a finding on a line GitHub refuses gets a comment of its own, which no later summary overwrites', (context) => {
+  const written = fakeGh(context, { failure: 'gh: Validation Failed (HTTP 422)' });
+  postFinding('7', HEAD, finding('DEFECT'));
+  assert.deepEqual(written(), [
+    { call: 'repos/o/r/issues/7/comments POST', payload: { body: '`src/A.kt:4` **DEFECT** Wrong.' } },
+  ]);
+});
+
+test('any other failure to post is thrown, not taken for a line outside the diff', (context) => {
+  fakeGh(context, { failure: 'gh: Server Error (HTTP 502)' });
+  assert.throws(() => postFinding('7', HEAD, finding('DEFECT')), /HTTP 502/);
+});
+
+const quote = { id: 1, user: { login: 'someone' }, body: '<!-- claude-review -->\nQuoted.' };
+const record = { id: 2, user: { login: 'github-actions[bot]' }, body: '<!-- ci-review-record -->' };
+const summary = { id: 3, user: { login: 'github-actions[bot]' }, body: '<!-- claude-review -->\nOld.' };
+
+test('the first summary is a new comment, whoever quotes the marker and whatever else the app posted', (context) => {
+  const written = fakeGh(context, { comments: [quote, record] });
+  upsertSummary('7', 'New.');
+  assert.deepEqual(written(), [
+    { call: 'repos/o/r/issues/7/comments POST', payload: { body: '<!-- claude-review -->\nNew.' } },
+  ]);
+});
+
+test('a later summary edits the first in place', (context) => {
+  const written = fakeGh(context, { comments: [quote, record, summary] });
+  upsertSummary('7', 'New.');
+  assert.deepEqual(written(), [
+    { call: 'repos/o/r/issues/comments/3 PATCH', payload: { body: '<!-- claude-review -->\nNew.' } },
+  ]);
+});

@@ -1,0 +1,42 @@
+name: Claude review
+description: >-
+  Reviews a pull request with the Claude Agent SDK. Needs Node 22.18 or later, the PR head checked out with fetch-depth
+  0 and persist-credentials false, and pull-requests write, plus id-token write for review-auth api. Leaves the run's
+  messages in $RUNNER_TEMP/claude-review-messages.json.
+
+inputs:
+  contract: { required: true, description: Path of the review contract }
+  rule-files: { required: true, description: Paths of the rule files on a line each }
+  instructions: { default: '', description: Text added to the prompt }
+  model: { required: true, description: Model ID }
+  max-turns: { default: '80', description: Turns before the review stops as incomplete }
+  timeout-minutes: { default: '25', description: Minutes before the review stops as incomplete }
+  mcp-tools: { default: '', description: Comma-separated tools of the repo's .mcp.json servers that the agent may call }
+  review-auth: { default: '', description: Who pays - sub (the default) a Claude subscription or api the Console credits }
+  claude-code-oauth-token: { default: '', description: For `sub` only }
+  anthropic-federation-rule-id: { default: '', description: For `api` only }
+  anthropic-organization-id: { default: '', description: For `api` only }
+  anthropic-service-account-id: { default: '', description: For `api` only }
+
+runs:
+  using: composite
+  steps:
+    # No lockfile: the SDK is pinned, and it pins its only dependencies, its own native packages.
+    - run: npm install --prefix "$GITHUB_ACTION_PATH" --legacy-peer-deps --no-package-lock --ignore-scripts
+      shell: bash
+    - run: |
+        {
+          jq -r '.pull_request | .title, .body' "$GITHUB_EVENT_PATH"
+          git log "$BASE_SHA..$HEAD_SHA"
+          git diff --patch-with-raw "$BASE_SHA...$HEAD_SHA"
+        } > "$CHANGES_FILE"
+        node "$GITHUB_ACTION_PATH/src/main.ts"
+      shell: bash
+      env:
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        CHANGES_FILE: ${{ runner.temp }}/claude-review-changes.txt
+        ANTHROPIC_IDENTITY_TOKEN_FILE: ${{ runner.temp }}/anthropic-identity-token
+        GH_TOKEN: ${{ github.token }}
+        INPUTS: ${{ toJSON(inputs) }}
