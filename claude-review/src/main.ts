@@ -6,6 +6,7 @@ import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import { composeSummary, postFinding, reviewOptions, reviewPrompt, upsertSummary } from './review.ts';
 import type { Outcome } from './review.ts';
+import { highRiskReasons, riskRulesFrom } from './risk.ts';
 import { PAYERS, required, signInFrom, withInputs, writeIdentityToken } from './signIn.ts';
 
 const environment = withInputs(process.env);
@@ -14,6 +15,16 @@ const signInLine = `Review auth: \`${signIn}\` (${PAYERS[signIn]})`;
 console.log(signInLine);
 
 accessSync(required(environment, 'CONTRACT'));
+
+const head = required(environment, 'HEAD_SHA');
+const standardModel = required(environment, 'STANDARD_MODEL');
+const highRiskModel = required(environment, 'HIGH_RISK_MODEL');
+const reasons = highRiskReasons(riskRulesFrom(environment), required(environment, 'BASE_SHA'), head, process.cwd());
+const [model, tier] = reasons.length
+  ? [highRiskModel, 'high risk']
+  : [standardModel, 'standard: no high-risk rule matched'];
+console.log([`Review model: \`${model}\` (${tier})`, ...reasons.map((reason) => `- ${reason}`)].join('\n'));
+
 if (signIn === 'api') {
   await writeIdentityToken(environment);
   const warn = (error: unknown): void => console.log(`::warning::Refreshing the OIDC token failed: ${String(error)}`);
@@ -24,7 +35,7 @@ if (signIn === 'api') {
 const minutes = Number(required(environment, 'TIMEOUT_MINUTES'));
 const abortController = new AbortController();
 setTimeout(() => abortController.abort(), minutes * 60_000).unref();
-const options = { ...reviewOptions(environment), abortController };
+const options = { ...reviewOptions(environment, model), abortController };
 const messages: SDKMessage[] = [];
 
 async function review(): Promise<Outcome> {
@@ -39,7 +50,6 @@ async function review(): Promise<Outcome> {
 }
 
 const pull = required(environment, 'PR_NUMBER');
-const head = required(environment, 'HEAD_SHA');
 // Clears the last verdict: a PR watcher wakes only when the verdict changes, and this run may be cancelled.
 upsertSummary(pull, `**Review running** at \`${head.slice(0, 7)}\``);
 let summary: string;

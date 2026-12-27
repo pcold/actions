@@ -8,7 +8,26 @@ inputs:
   contract: { required: true, description: Path of the review contract }
   rule-files: { required: true, description: Paths of the rule files on a line each }
   instructions: { default: '', description: Text added to the prompt }
-  model: { required: true, description: Model ID }
+  standard-model: { default: claude-sonnet-5-6, description: Model ID when no high-risk rule matches }
+  high-risk-model: { default: claude-opus-5-6, description: Model ID when one does }
+  high-risk-paths:
+    description: Globs of high-risk files on a line each, in any case. A line starting with ! ignores its files
+    default: |
+      **/migration/**
+      **/migrations/**
+      **/auth/**
+      **/authentication/**
+      **/authorization/**
+      **/crypto/**
+      **/security/**
+      **/*.tf
+      .github/actions/**
+      .github/workflows/**
+  high-risk-content:
+    description: A glob and an extended regex on a line each. High risk if a changed file has or had a match
+    default: ''
+  high-risk-changed-files: { default: '50', description: Changed files that make it high risk - 0 for no limit }
+  high-risk-changed-lines: { default: '1000', description: Added plus deleted lines that do so - 0 for no limit }
   max-turns: { default: '80', description: Turns before the review stops as incomplete }
   timeout-minutes: { default: '25', description: Minutes before the review stops as incomplete }
   mcp-tools: { default: '', description: Comma-separated tools of the repo's .mcp.json servers that the agent may call }

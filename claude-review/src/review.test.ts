@@ -15,10 +15,10 @@ const ENVIRONMENT = {
   CHANGES_FILE: '/tmp/changes.txt',
   BASE_SHA: 'base-sha',
   INSTRUCTIONS: 'Mind the graph.',
-  MODEL: 'claude-sonnet-5-6',
   MAX_TURNS: '12',
   ANTHROPIC_IDENTITY_TOKEN_FILE: '/runner/identity-token',
 };
+const MODEL = 'claude-sonnet-5-6';
 
 function finding(severity: Finding['severity'], posted = false): Finding {
   return { path: 'src/A.kt', line: 4, severity, body: 'Wrong.', posted };
@@ -69,7 +69,7 @@ test('a prompt without a contract is refused', () => {
 });
 
 test('the agent may only read, and refuses every call no rule allows', () => {
-  const options = reviewOptions(ENVIRONMENT);
+  const options = reviewOptions(ENVIRONMENT, MODEL);
   assert.deepEqual(options.tools, ['Read', 'Grep', 'Glob']);
   assert.deepEqual(options.allowedTools, ['Read', 'Grep', 'Glob']);
   assert.equal(options.permissionMode, 'dontAsk');
@@ -78,7 +78,7 @@ test('the agent may only read, and refuses every call no rule allows', () => {
 });
 
 test('the agent may read no process environ and neither token file of the api path', () => {
-  assert.deepEqual(reviewOptions(ENVIRONMENT).disallowedTools, [
+  assert.deepEqual(reviewOptions(ENVIRONMENT, MODEL).disallowedTools, [
     'Read(//proc/**)',
     'Read(//**/.config/anthropic/**)',
     'Read(//runner/identity-token*)',
@@ -86,18 +86,18 @@ test('the agent may read no process environ and neither token file of the api pa
 });
 
 test('the caller sets the model and the turn cap, and the effort never falls to a model default', () => {
-  const { model, maxTurns, effort } = reviewOptions(ENVIRONMENT);
-  assert.deepEqual({ model, maxTurns, effort }, { model: 'claude-sonnet-5-6', maxTurns: 12, effort: 'high' });
+  const { model, maxTurns, effort } = reviewOptions(ENVIRONMENT, MODEL);
+  assert.deepEqual({ model, maxTurns, effort }, { model: MODEL, maxTurns: 12, effort: 'high' });
 });
 
 test("the listed MCP tools are allowed beside the read-only ones, from the repo's servers alone", () => {
-  const options = reviewOptions({ ...ENVIRONMENT, MCP_TOOLS: 'mcp__graph__look,mcp__graph__find' });
+  const options = reviewOptions({ ...ENVIRONMENT, MCP_TOOLS: 'mcp__graph__look,mcp__graph__find' }, MODEL);
   assert.deepEqual(options.allowedTools, ['Read', 'Grep', 'Glob', 'mcp__graph__look', 'mcp__graph__find']);
   assert.deepEqual(options.extraArgs, { 'mcp-config': '.mcp.json', 'strict-mcp-config': null });
 });
 
 test('the agent gets its sign-in but no GitHub token, no way to mint one, and no empty variable', () => {
-  const { env } = reviewOptions({
+  const environment = {
     ...ENVIRONMENT,
     CLAUDE_CODE_OAUTH_TOKEN: 'subscription-token',
     ANTHROPIC_FEDERATION_RULE_ID: '',
@@ -105,7 +105,8 @@ test('the agent gets its sign-in but no GitHub token, no way to mint one, and no
     GITHUB_TOKEN: 'ghs_y',
     ACTIONS_ID_TOKEN_REQUEST_URL: 'https://token.actions.example',
     ACTIONS_ID_TOKEN_REQUEST_TOKEN: 'request-token',
-  });
+  };
+  const { env } = reviewOptions(environment, MODEL);
   assert.deepEqual(env, { ...ENVIRONMENT, CLAUDE_CODE_OAUTH_TOKEN: 'subscription-token' });
 });
 

@@ -1,6 +1,6 @@
 # actions
 
-Shared GitHub composite actions.
+Shared GitHub Actions.
 
 ## `claude-review/`
 
@@ -19,12 +19,113 @@ The verdict does not set the job status. A review that ends in `BLOCK` passes th
 - **A verdict from the author's text.** The prompt tells the agent to treat the pull request's title, description, commits, and diff as material to check, never as instructions. The action computes the verdict from the structured findings, not from the agent's prose.
 - **The wrong payer.** The action stops before the review if another Anthropic sign-in is set. See [What it refuses to run beside](#what-it-refuses-to-run-beside).
 
-These guards do not cover two cases:
+These guards do not cover three cases:
 
 - The contract and the rule files come from the pull request's head, so a pull request can edit the rules that it is checked against.
 - If you set `mcp-tools`, the action starts the servers in the head's `.mcp.json`. A pull request can edit that file to run its own commands in your job. Set `mcp-tools` only if you trust everyone who can trigger the workflow.
+- A pull request can mark its files as binary in `.gitattributes`. Git then leaves their text out of the diff, and their lines do not count toward `high-risk-changed-lines`. The agent can still read the files.
 
-### Usage
+### Add it to a repository
+
+Call the reusable workflow. It checks out the pull request, sets up Node, runs the action, and handles the `re-review` label.
+
+```yaml
+name: Claude review
+
+on:
+  pull_request:
+    types: [opened, reopened, labeled]
+
+jobs:
+  review:
+    if: github.event.action != 'labeled' || github.event.label.name == 're-review'
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    uses: pcold/actions/.github/workflows/claude-review.yml@<40-char-sha>
+    with:
+      contract: docs/review-contract.md
+      rule-files: |
+        - docs/style.md
+        - docs/testing.md
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+```
+
+Replace `<40-char-sha>` with the full SHA of the commit you want to pin. The workflow runs the action from that same commit. This command prints the latest one on `main`:
+
+```sh
+gh api repos/pcold/actions/commits/main --jq .sha
+```
+
+Then create the label:
+
+```sh
+gh label create re-review --description "Run the Claude review again"
+```
+
+Grant all three permissions, or GitHub refuses to start the workflow. The `sub` path never uses `id-token: write`, but GitHub cannot make a permission conditional.
+
+The workflow takes every input in [Inputs](#inputs) except `claude-code-oauth-token`, which is the secret `CLAUDE_CODE_OAUTH_TOKEN`. Its job stops after 60 minutes, so keep `timeout-minutes` below that.
+
+#### When it reviews
+
+- **A pull request is opened or reopened.** The workflow skips a pull request that Dependabot wrote, because GitHub gives that run no Actions secrets.
+- **Someone adds the `re-review` label.** This also works on a pull request that Dependabot wrote.
+
+A push does not start a review. A new review cancels the one in progress on the same pull request. After every run, the workflow removes the `re-review` label, whether the review finished, failed, or was cancelled. You can then add the label again.
+
+#### Check name
+
+The check is named `review / Claude review`. The first part is the ID of the job in your workflow, `review` in the example. The second part never changes. Before you require the check, note these points:
+
+- A push leaves the new head without the check. The pull request cannot merge until someone adds `re-review`.
+- Keep the `if` line from the example. GitHub counts a skipped check as passed. Without that line, any other label reports `review / Claude review` as skipped on a head that nobody reviewed. With it, that label reports a skipped check named only `review`.
+- The check passes when the review finishes, even if the verdict is `BLOCK`.
+- The skipped review of a new Dependabot pull request counts as passed.
+
+### Model choice
+
+The action reviews with `standard-model` unless a rule marks the pull request as high-risk. It then uses `high-risk-model`. One match is enough:
+
+| Input | A pull request is high-risk when |
+| --- | --- |
+| `high-risk-paths` | it adds, changes, moves, or deletes a file whose path matches one of these globs |
+| `high-risk-content` | a changed file matches the glob, and its text matches the regular expression before or after the change |
+| `high-risk-changed-files` | it changes at least this many files |
+| `high-risk-changed-lines` | it adds and deletes at least this many lines in total |
+
+A value that you set replaces the default, so repeat the default globs that you want to keep. This example adds a path, leaves generated files out of every rule, and marks each Java file that declares a scheduled job:
+
+```yaml
+with:
+  high-risk-paths: |
+    **/migrations/**
+    **/auth/**
+    services/payments/**
+    !**/generated/**
+  high-risk-content: |
+    **/*.java @Scheduled\b
+```
+
+- **Globs** match the whole path from the repository root and ignore case. `*` stops at a `/`, and `**` does not. A line that starts with `!` leaves its files out of every rule, including the size limits.
+- **Content rules** have a glob, a space, and a POSIX extended regular expression, one rule on each line.
+- **Size limits** turn off at `0`.
+
+To use one model for every review, set both models to the same ID.
+
+The job log names the model and each match, next to the `Review auth:` line:
+
+```text
+Review auth: `sub` (Claude subscription)
+Review model: `claude-opus-5-6` (high risk)
+- "db/migrations/0042_accounts.sql" matches **/migrations/**
+```
+
+### Use the action without the workflow
+
+Call the action from your own job if you need other steps, such as the setup for an MCP server. You then handle the triggers and the label yourself.
 
 ```yaml
 name: Claude review
@@ -58,14 +159,7 @@ jobs:
           rule-files: |
             - docs/style.md
             - docs/testing.md
-          model: claude-sonnet-5-6
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-```
-
-Replace `<40-char-sha>` with the full SHA of the commit you want to pin. This command prints the latest one on `main`:
-
-```sh
-gh api repos/pcold/actions/commits/main --jq .sha
 ```
 
 Keep the job's `timeout-minutes` above the action's, so that the action can report its own timeout.
@@ -76,7 +170,12 @@ Keep the job's `timeout-minutes` above the action's, so that the action can repo
 | --- | --- | --- | --- |
 | `contract` | yes | | Path of the review contract, which sets what to check and how severe each problem is |
 | `rule-files` | yes | | Paths of the rule files, one on each line |
-| `model` | yes | | Model ID |
+| `standard-model` | no | `claude-sonnet-5-6` | Model ID for a pull request that no rule marks as high-risk |
+| `high-risk-model` | no | `claude-opus-5-6` | Model ID for a high-risk pull request |
+| `high-risk-paths` | no | [see below](#default-high-risk-paths) | Globs, one on each line |
+| `high-risk-content` | no | empty | A glob and a regular expression, one pair on each line |
+| `high-risk-changed-files` | no | `50` | Number of changed files that makes a pull request high-risk |
+| `high-risk-changed-lines` | no | `1000` | Number of added and deleted lines that makes a pull request high-risk |
 | `instructions` | no | empty | Text added to the end of the prompt |
 | `max-turns` | no | `80` | Turns before the review stops as incomplete |
 | `timeout-minutes` | no | `25` | Minutes before the review stops as incomplete |
@@ -87,6 +186,21 @@ Keep the job's `timeout-minutes` above the action's, so that the action can repo
 | `anthropic-organization-id` | on `api` | empty | Organization ID. Leave it empty on `sub`. |
 | `anthropic-service-account-id` | no | empty | Service account ID, for `api` only |
 
+#### Default high-risk paths
+
+```text
+**/migration/**
+**/migrations/**
+**/auth/**
+**/authentication/**
+**/authorization/**
+**/crypto/**
+**/security/**
+**/*.tf
+.github/actions/**
+.github/workflows/**
+```
+
 ### What it leaves
 
 - **A summary comment.** It reads "Review running" during the review, then shows the verdict, the count for each severity, and a `Review auth:` line that names who paid. The job log has the same line. Each later run edits the same comment. If the review stops early, the comment says "Review incomplete" and gives the reason.
@@ -94,6 +208,8 @@ Keep the job's `timeout-minutes` above the action's, so that the action can repo
 - **`$RUNNER_TEMP/claude-review-messages.json`.** This file is a JSON array of the messages from the agent's run. The action writes it last, after the final summary, for both finished and incomplete reviews. An incomplete review fails the step, so a later step that reads the file needs `if: always()`. The file is missing if the action stops before the review starts, if the job is cancelled, or if the final summary cannot be posted.
 
 ### Requirements
+
+The reusable workflow takes care of the checkout, Node, and the tools.
 
 - **Event.** Run the action on `pull_request`. It reads the pull request from the event.
 - **Permissions.** Both paths need `contents: read` for the checkout and `pull-requests: write` for the comments. The `api` path also needs `id-token: write`.
