@@ -49,7 +49,7 @@ interface Trigger {
   readonly label?: string;
 }
 
-/** The operators that these expressions use mean the same in JavaScript. */
+/** These operators mean the same in JavaScript, except that GitHub's `==` ignores case. */
 function evaluate(expression: string, { action, author = 'someone', label }: Trigger): unknown {
   const event = { action, pull_request: { number: 7, user: { login: author } }, label: label && { name: label } };
   return new Function('github', `return ${expression}`)({ event, run_id: 42 });

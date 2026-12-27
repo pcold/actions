@@ -19,7 +19,6 @@ function rulesFrom(inputs: object): RiskRules {
   return riskRulesFrom(withInputs({ INPUTS: JSON.stringify(inputs) }));
 }
 
-/** The reasons for a pull request that makes `after` out of `before`. */
 function reasonsFor(context: TestContext, inputs: object, after: Files, before: Files = {}): readonly string[] {
   const { directory, commit } = repository(context);
   const base = commit(before);

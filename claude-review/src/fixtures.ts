@@ -10,7 +10,6 @@ export function readYaml(path: string): any {
   return parse(readFileSync(join(import.meta.dirname, path), 'utf8'));
 }
 
-/** What the action gets from a caller that sets nothing. */
 export function defaultInputs(): Record<string, string> {
   const inputs: Record<string, { default?: string }> = readYaml('../action.yml').inputs;
   return Object.fromEntries(Object.entries(inputs).map(([name, input]) => [name, input.default ?? '']));
@@ -22,7 +21,6 @@ export type Files = Record<string, string | null>;
 export interface Repository {
   readonly directory: string;
   readonly git: (...args: readonly string[]) => string;
-  /** Returns the new commit's SHA. */
   readonly commit: (files: Files) => string;
 }
 

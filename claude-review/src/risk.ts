@@ -2,10 +2,9 @@ import { execFileSync } from 'node:child_process';
 
 export interface RiskRules {
   readonly paths: readonly string[];
-  /** Files that no rule sees, size included. */
   readonly ignored: readonly string[];
   readonly content: readonly { readonly glob: string; readonly pattern: string }[];
-  /** This many or more is high risk, and 0 turns the rule off. The same goes for `changedLines`. */
+  /** 0 turns a size rule off. */
   readonly changedFiles: number;
   readonly changedLines: number;
 }
@@ -51,7 +50,6 @@ function quoted(path: string): string {
   return JSON.stringify(path).replaceAll('##[', '#\\u0023[');
 }
 
-/** Why the change from the merge base of `base` and `head` to `head` is high risk, or nothing when it is standard. */
 export function highRiskReasons(rules: RiskRules, base: string, head: string, cwd: string): readonly string[] {
   const git = (...args: readonly string[]): string =>
     execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: Infinity });
