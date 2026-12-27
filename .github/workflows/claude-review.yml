@@ -1,0 +1,114 @@
+name: Claude review
+
+on:
+  workflow_call:
+    # Described in claude-review/action.yml. The defaults are repeated because an empty one would override the action's.
+    inputs:
+      contract: { type: string, required: true }
+      rule-files: { type: string, required: true }
+      instructions: { type: string, default: '' }
+      standard-model: { type: string, default: claude-sonnet-5-6 }
+      high-risk-model: { type: string, default: claude-opus-5-6 }
+      high-risk-paths:
+        type: string
+        default: |
+          **/migration/**
+          **/migrations/**
+          **/auth/**
+          **/authentication/**
+          **/authorization/**
+          **/crypto/**
+          **/security/**
+          **/*.tf
+          .github/actions/**
+          .github/workflows/**
+      high-risk-content: { type: string, default: '' }
+      high-risk-changed-files: { type: string, default: '50' }
+      high-risk-changed-lines: { type: string, default: '1000' }
+      max-turns: { type: string, default: '80' }
+      timeout-minutes: { type: string, default: '25' }
+      mcp-tools: { type: string, default: '' }
+      review-auth: { type: string, default: '' }
+      anthropic-federation-rule-id: { type: string, default: '' }
+      anthropic-organization-id: { type: string, default: '' }
+      anthropic-service-account-id: { type: string, default: '' }
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: { required: false }
+
+permissions: {}
+
+jobs:
+  review:
+    # Callers require this check by name.
+    name: Claude review
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    # Dependabot's own runs get no Actions secrets, so only the label starts a review of its pull requests.
+    if: >-
+      (github.event.pull_request.user.login != 'dependabot[bot]' &&
+      (github.event.action == 'opened' || github.event.action == 'reopened')) ||
+      (github.event.action == 'labeled' && github.event.label.name == 're-review')
+    concurrency:
+      # A skipped job may still enter its group, so an event that starts no review gets one of its own.
+      group: >-
+        claude-review-${{ github.event.pull_request.number }}-${{
+        ((github.event.pull_request.user.login != 'dependabot[bot]' &&
+        (github.event.action == 'opened' || github.event.action == 'reopened')) ||
+        (github.event.action == 'labeled' && github.event.label.name == 're-review')) && 'review' || github.run_id }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write # For review-auth api only.
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      # At the commit the caller pinned this workflow to. Second, because a checkout at the root empties it.
+      - name: Check out the action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .claude-review-action
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          # The pull request's package.json must not choose a cache.
+          package-manager-cache: false
+      - name: Review
+        uses: ./.claude-review-action/claude-review
+        with:
+          contract: ${{ inputs.contract }}
+          rule-files: ${{ inputs.rule-files }}
+          instructions: ${{ inputs.instructions }}
+          standard-model: ${{ inputs.standard-model }}
+          high-risk-model: ${{ inputs.high-risk-model }}
+          high-risk-paths: ${{ inputs.high-risk-paths }}
+          high-risk-content: ${{ inputs.high-risk-content }}
+          high-risk-changed-files: ${{ inputs.high-risk-changed-files }}
+          high-risk-changed-lines: ${{ inputs.high-risk-changed-lines }}
+          max-turns: ${{ inputs.max-turns }}
+          timeout-minutes: ${{ inputs.timeout-minutes }}
+          mcp-tools: ${{ inputs.mcp-tools }}
+          review-auth: ${{ inputs.review-auth }}
+          claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          anthropic-federation-rule-id: ${{ inputs.anthropic-federation-rule-id }}
+          anthropic-organization-id: ${{ inputs.anthropic-organization-id }}
+          anthropic-service-account-id: ${{ inputs.anthropic-service-account-id }}
+      # Inline, so it also runs when a checkout failed. Without it, adding the label again would start nothing.
+      - name: Remove the re-review label
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          label="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/labels/re-review"
+          if ! error=$(gh api --method DELETE "$label" --silent 2>&1) && [[ $error != *'(HTTP 404)'* ]]; then
+            echo "$error" >&2
+            exit 1
+          fi
