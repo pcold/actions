@@ -72,11 +72,11 @@ ${environment.INSTRUCTIONS}`;
 
 const WITHHELD = /^(GH_TOKEN|GITHUB_TOKEN|ACTIONS_ID_TOKEN_REQUEST_(TOKEN|URL))$/;
 
-export function reviewOptions(environment: NodeJS.ProcessEnv): Options {
+export function reviewOptions(environment: NodeJS.ProcessEnv, model: string): Options {
   const tools = ['Read', 'Grep', 'Glob'];
   const mcpTools = environment.MCP_TOOLS?.split(',').filter(Boolean) ?? [];
   return {
-    model: required(environment, 'MODEL'),
+    model,
     maxTurns: Number(required(environment, 'MAX_TURNS')),
     effort: 'high',
     tools,

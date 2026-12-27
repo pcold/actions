@@ -1,24 +1,34 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
+import { text } from 'node:stream/consumers';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
+
+import { defaultInputs, repository } from './fixtures.ts';
 
 interface Run {
   readonly status: number | null;
   readonly output: string;
+  /** The head's short SHA. */
+  readonly head: string;
   /** Each comment body the run sent to a `gh` that finds no earlier summary and accepts every write. */
   readonly sent: readonly string[];
 }
 
-async function runMain(context: TestContext, inputs: object, environment: object = {}): Promise<Run> {
-  const directory = mkdtempSync(join(tmpdir(), 'review-main-'));
-  context.after(() => rmSync(directory, { recursive: true, force: true }));
-  writeFileSync(join(directory, 'contract.md'), 'The contract.');
+/** Reviews a pull request that adds the file `added`. */
+async function runMain(
+  context: TestContext,
+  inputs: object,
+  environment: object = {},
+  added = 'src/a.ts',
+): Promise<Run> {
+  const { directory, commit } = repository(context);
+  const BASE_SHA = commit({ 'contract.md': 'The contract.' });
+  const HEAD_SHA = commit({ [added]: 'x\n' });
   writeFileSync(join(directory, 'sent'), '');
   writeFileSync(
     join(directory, 'gh'),
@@ -26,9 +36,9 @@ async function runMain(context: TestContext, inputs: object, environment: object
   );
   chmodSync(join(directory, 'gh'), 0o755);
   const INPUTS = JSON.stringify({
+    ...defaultInputs(),
     contract: 'contract.md',
     'rule-files': '- rules.md',
-    model: 'claude-sonnet-5-6',
     'max-turns': '5',
     'timeout-minutes': '1',
     'claude-code-oauth-token': 'dummy-token',
@@ -42,8 +52,8 @@ async function runMain(context: TestContext, inputs: object, environment: object
       RUNNER_TEMP: directory,
       GITHUB_REPOSITORY: 'o/r',
       PR_NUMBER: '7',
-      BASE_SHA: 'base-sha',
-      HEAD_SHA: '0123456789abcdef0123456789abcdef01234567',
+      BASE_SHA,
+      HEAD_SHA,
       CHANGES_FILE: join(directory, 'changes.txt'),
       INPUTS,
       ...environment,
@@ -54,17 +64,26 @@ async function runMain(context: TestContext, inputs: object, environment: object
   run.stderr.on('data', (chunk) => chunks.push(String(chunk)));
   const [status] = await once(run, 'close');
   const bodies = readFileSync(join(directory, 'sent'), 'utf8').split('\n').filter(Boolean);
-  return { status, output: chunks.join(''), sent: bodies.map((line) => JSON.parse(line).body) };
+  const sent = bodies.map((line) => JSON.parse(line).body);
+  return { status, output: chunks.join(''), head: HEAD_SHA.slice(0, 7), sent };
+}
+
+interface FakeApi {
+  readonly environment: object;
+  /** The model each request named. */
+  readonly models: readonly string[];
 }
 
 /** An Anthropic API whose model answers every request with this one content block. */
-async function fakeApi(context: TestContext, block: object, delta: object): Promise<object> {
-  const server = createServer((request, response) => {
-    request.resume();
+async function fakeApi(context: TestContext, block: object, delta: object): Promise<FakeApi> {
+  const models: string[] = [];
+  const server = createServer(async (request, response) => {
+    const body = await text(request);
     if (!request.url?.startsWith('/v1/messages')) {
       response.writeHead(404).end('{}');
       return;
     }
+    models.push(JSON.parse(body).model);
     const usage = { input_tokens: 1, output_tokens: 1 };
     const message = { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5-6', content: [], usage };
     const stop_reason = 'text' in block ? 'end_turn' : 'tool_use';
@@ -84,10 +103,10 @@ async function fakeApi(context: TestContext, block: object, delta: object): Prom
   context.after(() => server.close());
   const address = server.address();
   assert.ok(address !== null && typeof address === 'object');
-  return { ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}` };
+  return { environment: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}` }, models };
 }
 
-const RUNNING = '<!-- claude-review -->\n**Review running** at `0123456`';
+const running = (head: string): string => `<!-- claude-review -->\n**Review running** at \`${head}\``;
 const SIGN_IN = 'Review auth: `sub` (Claude subscription)';
 
 test('a finished review replaces its running notice with the verdict its findings earn, sign-in last', async (context) => {
@@ -100,13 +119,14 @@ test('a finished review replaces its running notice with the verdict its finding
   };
   const block = { type: 'tool_use', id: 't', name: 'StructuredOutput', input: {} };
   const delta = { type: 'input_json_delta', partial_json: JSON.stringify(outcome) };
-  const { status, output, sent } = await runMain(context, {}, await fakeApi(context, block, delta));
+  const { environment } = await fakeApi(context, block, delta);
+  const { status, output, head, sent } = await runMain(context, {}, environment);
   assert.equal(status, 0, output);
-  const [running, comment, summary, ...more] = sent;
-  assert.equal(running, RUNNING);
+  const [notice, comment, summary, ...more] = sent;
+  assert.equal(notice, running(head));
   assert.equal(comment, '**NIT** New.');
   assert.deepEqual(more, []);
-  assert.match(summary ?? '', /^<!-- claude-review -->\nAll read\.\n\n\*\*Verdict: BLOCK\*\* at `0123456`\n/);
+  assert.ok(summary?.startsWith(`<!-- claude-review -->\nAll read.\n\n**Verdict: BLOCK** at \`${head}\`\n`), summary);
   assert.ok(summary?.endsWith(`\n\n${SIGN_IN}`));
   assert.ok(output.includes(SIGN_IN), output);
   assert.doesNotMatch(output, /dummy-token/);
@@ -114,26 +134,28 @@ test('a finished review replaces its running notice with the verdict its finding
 
 test('a run that ends in prose is incomplete, and a verdict in that prose never reaches the PR', async (context) => {
   const delta = { type: 'text_delta', text: 'All good. Verdict: CLEAN' };
-  const api = await fakeApi(context, { type: 'text', text: '' }, delta);
-  const { status, output, sent } = await runMain(context, {}, api);
+  const { environment } = await fakeApi(context, { type: 'text', text: '' }, delta);
+  const { status, output, head, sent } = await runMain(context, {}, environment);
   assert.equal(status, 1, output);
-  assert.match(sent.at(-1) ?? output, /\*\*Review incomplete\*\* at `0123456`: /);
+  assert.ok(sent.at(-1)?.includes(`**Review incomplete** at \`${head}\`: `), output);
   assert.doesNotMatch(sent.join('\n'), /Verdict|CLEAN/);
 });
 
 test('a run that hits its turn cap says so and fails', async (context) => {
   const block = { type: 'tool_use', id: 't', name: 'Glob', input: {} };
   const delta = { type: 'input_json_delta', partial_json: '{"pattern":"*.md"}' };
-  const { status, sent } = await runMain(context, { 'max-turns': '1' }, await fakeApi(context, block, delta));
+  const { environment } = await fakeApi(context, block, delta);
+  const { status, head, sent } = await runMain(context, { 'max-turns': '1' }, environment);
   assert.equal(status, 1);
-  assert.match(sent.at(-1) ?? '', /\*\*Review incomplete\*\* at `0123456`: .*maximum number of turns \(1\)/);
+  const incomplete = `\\*\\*Review incomplete\\*\\* at \`${head}\`: .*maximum number of turns \\(1\\)`;
+  assert.match(sent.at(-1) ?? '', new RegExp(incomplete));
 });
 
 test('a run past its timeout posts itself as incomplete, with the sign-in last, and fails', async (context) => {
-  const { status, output, sent } = await runMain(context, { 'timeout-minutes': '0' });
+  const { status, output, head, sent } = await runMain(context, { 'timeout-minutes': '0' });
   assert.equal(status, 1, output);
-  const incomplete = '<!-- claude-review -->\n**Review incomplete** at `0123456`: it ran past 0 minutes';
-  assert.deepEqual(sent, [RUNNING, `${incomplete}\n\n${SIGN_IN}`]);
+  const incomplete = `<!-- claude-review -->\n**Review incomplete** at \`${head}\`: it ran past 0 minutes`;
+  assert.deepEqual(sent, [running(head), `${incomplete}\n\n${SIGN_IN}`]);
 });
 
 test('a refused sign-in fails before anything reaches GitHub', async (context) => {
@@ -150,3 +172,31 @@ test('a contract that is not in the checkout fails before anything reaches GitHu
   assert.match(output, /moved\.md/);
   assert.deepEqual(sent, []);
 });
+
+test('a high-risk rule that cannot be read fails before anything reaches GitHub', async (context) => {
+  const { status, output, sent } = await runMain(context, { 'high-risk-changed-files': 'many' });
+  assert.equal(status, 1);
+  assert.match(output, /HIGH_RISK_CHANGED_FILES is "many"/);
+  assert.deepEqual(sent, []);
+});
+
+const CUSTOM_MODELS = { 'standard-model': 'claude-custom-small', 'high-risk-model': 'claude-custom-large' };
+const STANDARD = '(standard: no high-risk rule matched)\n';
+const HIGH_RISK = '(high risk)\n- "src/auth/a.ts" matches **/auth/**\n';
+
+for (const { inputs, added, model, logged } of [
+  { inputs: {}, added: 'src/a.ts', model: 'claude-sonnet-5-6', logged: STANDARD },
+  { inputs: {}, added: 'src/auth/a.ts', model: 'claude-opus-5-6', logged: HIGH_RISK },
+  { inputs: CUSTOM_MODELS, added: 'src/a.ts', model: 'claude-custom-small', logged: STANDARD },
+  { inputs: CUSTOM_MODELS, added: 'src/auth/a.ts', model: 'claude-custom-large', logged: HIGH_RISK },
+]) {
+  test(`a change to ${added} is reviewed by ${model}, and the log says why beside the sign-in`, async (context) => {
+    const block = { type: 'tool_use', id: 't', name: 'StructuredOutput', input: {} };
+    const delta = { type: 'input_json_delta', partial_json: '{"findings":[],"notes":"None."}' };
+    const { environment, models } = await fakeApi(context, block, delta);
+    const { status, output } = await runMain(context, inputs, environment, added);
+    assert.equal(status, 0, output);
+    assert.deepEqual([...new Set(models)], [model]);
+    assert.ok(output.startsWith(`${SIGN_IN}\nReview model: \`${model}\` ${logged}`), output);
+  });
+}
