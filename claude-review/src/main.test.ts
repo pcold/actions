@@ -108,6 +108,7 @@ test('a finished review replaces its running notice with the verdict its finding
   assert.deepEqual(more, []);
   assert.match(summary ?? '', /^<!-- claude-review -->\nAll read\.\n\n\*\*Verdict: BLOCK\*\* at `0123456`\n/);
   assert.ok(summary?.endsWith(`\n\n${SIGN_IN}`));
+  assert.ok(output.includes(SIGN_IN), output);
   assert.doesNotMatch(output, /dummy-token/);
 });
 
