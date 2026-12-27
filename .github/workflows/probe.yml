@@ -1,0 +1,71 @@
+name: Probe (temporary)
+
+on:
+  pull_request:
+    types: [synchronize, labeled]
+
+permissions: {}
+
+jobs:
+  # On synchronize the review is skipped; on the label it fails on the dummy token, which can bill nobody.
+  review:
+    if: github.event.action != 'labeled' || github.event.label.name == 're-review'
+    permissions: { contents: write, pull-requests: write, id-token: write }
+    uses: ./.github/workflows/claude-review.yml
+    with: { contract: README.md, rule-files: '- README.md', timeout-minutes: '2', max-turns: '1' }
+    secrets: { CLAUDE_CODE_OAUTH_TOKEN: dummy-token }
+
+  low:
+    if: github.event.action == 'synchronize'
+    permissions: { contents: write, pull-requests: write, id-token: write }
+    uses: ./.github/workflows/claude-review.yml
+    with:
+      contract: README.md
+      rule-files: '- README.md'
+      high-risk-paths: ''
+      high-risk-changed-files: '0'
+      high-risk-changed-lines: '0'
+    secrets: { CLAUDE_CODE_OAUTH_TOKEN: dummy-token }
+
+  scripts:
+    if: github.event.action == 'synchronize'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: write, pull-requests: write }
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      INPUTS: '{"high-risk-paths":".github/workflows/**","high-risk-changed-files":"0","high-risk-changed-lines":"0"}'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: '${{ github.event.pull_request.head.sha }}', fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: '24', package-manager-cache: false }
+      - name: Gate fails, passes once a review of this head is recorded, and fails for an older head
+        run: |
+          fork=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          record() { node -e "import('./claude-review/src/review.ts').then((m) => m.upsertSummary('$PR_NUMBER', 'Probe.', { head: '$1', forkPoint: '$fork' }))"; }
+          if node claude-review/src/gate.ts; then exit 1; fi
+          record "$HEAD_SHA"; node claude-review/src/gate.ts
+          record "$(git rev-parse HEAD^)"; if node claude-review/src/gate.ts; then exit 1; fi
+      - name: Resolver resolves a stale finding and leaves a standing one
+        run: |
+          old=$(git rev-parse HEAD^)
+          post() { gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/comments" -f commit_id="$1" -f path="$2" -F line=1 -f side=RIGHT -f body="**NIT** Probe." --jq .path; }
+          post "$old" claude-review/src/gate.ts
+          post "$old" claude-review/src/resolve.ts
+          post "$HEAD_SHA" claude-review/src/headReview.ts
+          state() {
+            gh api graphql -F n="$PR_NUMBER" -f o="${GITHUB_REPOSITORY%/*}" -f r="${GITHUB_REPOSITORY#*/}" \
+              -f query='query($o:String!,$r:String!,$n:Int!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:50){nodes{path isResolved}}}}}' \
+              --jq '.data.repository.pullRequest.reviewThreads.nodes[] | "\(.isResolved) \(.path)"'
+          }
+          STANDING_PATHS='["claude-review/src/resolve.ts"]' node claude-review/src/resolve.ts
+          state
+          state | grep -qx 'true claude-review/src/gate.ts'
+          state | grep -qx 'false claude-review/src/resolve.ts'
+          state | grep -qx 'false claude-review/src/headReview.ts'
+          STANDING_PATHS='' node claude-review/src/resolve.ts
+          state | grep -qx 'false claude-review/src/resolve.ts'
