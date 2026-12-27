@@ -9,10 +9,10 @@ const { base, head } = pullTips(pull);
 const checkedOut = required(environment, 'HEAD_SHA');
 const { passes, message } = judgeHead({
   checkedOut,
-  head,
+  currentHead: head,
   forkPoint: forkPointOf(base, checkedOut, process.cwd()),
   reasons: highRiskReasons(riskRulesFrom(environment), base, checkedOut, process.cwd()),
-  reviewed: () => reviewedHead(pull),
+  readLastReview: () => reviewedHead(pull),
 });
 console.log(passes ? message : annotation('error', 'No review at head', message));
 process.exitCode = passes ? 0 : 1;

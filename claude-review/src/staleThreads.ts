@@ -8,7 +8,6 @@ export interface Thread {
   readonly path: string;
   /** The commit of its first comment, or null once GitHub no longer has it. */
   readonly openedOn: string | null;
-  /** The body of its first comment. */
   readonly opening: string;
   /** Each comment's, where null is a deleted account. */
   readonly authors: readonly (string | null)[];
@@ -17,10 +16,6 @@ export interface Thread {
 // GraphQL's name for the poster REST calls github-actions[bot].
 const POSTER = 'github-actions';
 
-/**
- * The earlier findings a review at `head` left behind. It does not repost one that still stands, so a thread in a
- * file of `standingPaths` may be the only place that finding lives.
- */
 export function staleThreads(
   threads: readonly Thread[],
   head: string,
@@ -71,10 +66,8 @@ function threadsOf(pull: string): readonly Thread[] {
 
 const RESOLVE = 'mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id } } }';
 
-/** Returns how many it resolved: none once the head has moved, when a newer review's threads would look stale. */
 export function resolveStaleThreads(pull: string, head: string, standingPaths: readonly string[]): number {
   const stale = staleThreads(threadsOf(pull), head, standingPaths);
-  // Read after the threads, so none of them can be from a later head's review.
   if (pullTips(pull).head !== head) {
     return 0;
   }

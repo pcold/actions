@@ -98,10 +98,9 @@ export function reviewOptions(environment: NodeJS.ProcessEnv, model: string): Op
 
 // PR watchers outside this action find the summary by this marker.
 const SUMMARY_MARKER = '<!-- claude-review -->';
-// Line 2 only: what follows is model output, which may quote the record. GitHub's editor saves CRLF.
+// GitHub's editor saves CRLF.
 const RECORD = /^<!-- claude-review -->\r?\n<!-- claude-review-head: ([0-9a-f]{40}) ([0-9a-f]{40}) -->\r?\n/;
 
-/** The fork point too, since retargeting the pull request changes the diff of the same head. */
 export interface ReviewedHead {
   readonly head: string;
   readonly forkPoint: string;
@@ -140,7 +139,7 @@ interface Summary {
 }
 
 function findSummary(pull: string): Summary | undefined {
-  // On the poster too, so a person quoting the summary never has their comment overwritten or trusted.
+  // On the poster too, so a person quoting the summary never has their comment overwritten.
   const ours = `.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("${SUMMARY_MARKER}")))`;
   const flags = ['--paginate', '--jq', `${ours} | {id, body} | tojson`];
   const [first] = gh(`issues/${pull}/comments?per_page=100`, flags).split('\n');
@@ -152,12 +151,10 @@ function recordIn(summary: Summary | undefined): ReviewedHead | undefined {
   return head && forkPoint ? { head, forkPoint } : undefined;
 }
 
-/** What the last completed review covered. */
 export function reviewedHead(pull: string): ReviewedHead | undefined {
   return recordIn(findSummary(pull));
 }
 
-/** Without `reviewed`, as for a running or incomplete review, the summary keeps the record it has. */
 export function upsertSummary(pull: string, summary: string, reviewed?: ReviewedHead): void {
   const existing = findSummary(pull);
   const covered = reviewed ?? recordIn(existing);

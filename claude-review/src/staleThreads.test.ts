@@ -59,8 +59,8 @@ function page(...nodes: readonly object[]): object {
   return { data: { repository: { pullRequest: { reviewThreads: { nodes } } } } };
 }
 
-// As gh does, it runs --jq over each page, and goes past the first only for a query that takes the cursor.
-const GH = `case "$*" in
+const GH = `case "$*" in *reviewThreads*) [ ! -e pushed ] || cp pushed pull ;; esac
+case "$*" in
   *resolveReviewThread*) [ ! -e refused ] || { cat refused >&2; exit 1; }; echo "\${@: -1}" >> log ;;
   *--paginate*'after: $endCursor'* | *'after: $endCursor'*--paginate*) jq -r "\${@: -1}" page1 page2 ;;
   *graphql*) jq -r "\${@: -1}" page1 ;;
@@ -92,6 +92,12 @@ test('the resolver resolves every stale thread, on any page, and counts them', (
 
 test('the resolver resolves nothing once the pull request has moved past its head', (context) => {
   const { status, output, log } = runResolve(context, {}, { pull: { base: { sha: earlier }, head: { sha: earlier } } });
+  assert.deepEqual([status, output, log], [0, 'Stale review threads resolved: 0\n', '']);
+});
+
+test('a push while the resolver lists the threads leaves them all open', (context) => {
+  const pushed = { base: { sha: earlier }, head: { sha: earlier } };
+  const { status, output, log } = runResolve(context, {}, { pushed });
   assert.deepEqual([status, output, log], [0, 'Stale review threads resolved: 0\n', '']);
 });
 

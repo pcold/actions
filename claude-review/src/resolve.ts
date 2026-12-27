@@ -11,7 +11,6 @@ function standingPathsFrom(environment: NodeJS.ProcessEnv): readonly string[] {
   return paths;
 }
 
-// The review stands without this, so a failure must not turn the pull request red.
 try {
   const pull = required(process.env, 'PR_NUMBER');
   const count = resolveStaleThreads(pull, required(process.env, 'HEAD_SHA'), standingPathsFrom(process.env));

@@ -50,7 +50,6 @@ function quoted(path: string): string {
   return JSON.stringify(path).replaceAll('##[', '#\\u0023[');
 }
 
-/** Where the head left the base: what its diff is taken from. */
 export function forkPointOf(base: string, head: string, cwd: string): string {
   return execFileSync('git', ['merge-base', base, head], { cwd, encoding: 'utf8' }).trim();
 }

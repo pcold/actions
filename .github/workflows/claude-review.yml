@@ -115,10 +115,9 @@ jobs:
             exit 1
           fi
 
-  # A high-risk pull request passes only once a completed review covers its head.
   head-review:
     name: Review at head
-    # After the review this event may have started. always(), because a skipped check counts as passed.
+    # always(), because a skipped check counts as passed.
     needs: review
     if: always()
     runs-on: ubuntu-latest

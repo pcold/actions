@@ -51,11 +51,9 @@ export function repository(context: TestContext): Repository {
 export interface EntryRun {
   readonly status: number | null;
   readonly output: string;
-  /** What the `gh` script appended to the file `log` beside it. */
   readonly log: string;
 }
 
-/** Runs an entry point from a copy of the source that no node_modules reaches, against this `gh` bash script. */
 export function runWithoutPackages(
   context: TestContext,
   entry: string,

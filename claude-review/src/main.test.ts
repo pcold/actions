@@ -15,9 +15,7 @@ interface Run {
   readonly output: string;
   /** The head's short SHA. */
   readonly head: string;
-  /** The record of a completed review of that head. */
   readonly record: string;
-  /** What the step wrote to $GITHUB_OUTPUT. */
   readonly outputs: string;
   /** Each comment body the run sent to a `gh` that finds no earlier summary and accepts every write. */
   readonly sent: readonly string[];
@@ -32,7 +30,6 @@ async function runMain(
 ): Promise<Run> {
   const { directory, git, commit } = repository(context);
   const fork = commit({ 'contract.md': 'The contract.' });
-  // The base has moved on since the fork.
   const BASE_SHA = git('commit-tree', `${fork}^{tree}`, '-p', fork, '-m', 'Later');
   const HEAD_SHA = commit({ [added]: 'x\n' });
   writeFileSync(join(directory, 'sent'), '');

@@ -13,7 +13,14 @@ const forkPoint = 'f'.repeat(40);
 const reason = '"src/auth/a.ts" matches **/auth/**';
 
 function judge(input: Partial<HeadReviewInput>): HeadReview {
-  return judgeHead({ checkedOut: head, head, forkPoint, reasons: [reason], reviewed: () => undefined, ...input });
+  return judgeHead({
+    checkedOut: head,
+    currentHead: head,
+    forkPoint,
+    reasons: [reason],
+    readLastReview: () => undefined,
+    ...input,
+  });
 }
 
 test('a high-risk pull request without a completed review fails, and the message says why and what to do', () => {
@@ -25,12 +32,12 @@ test('a high-risk pull request without a completed review fails, and the message
 });
 
 test('a high-risk pull request passes once a completed review covers its head', () => {
-  assert.equal(judge({ reviewed: () => ({ head, forkPoint }) }).passes, true);
+  assert.equal(judge({ readLastReview: () => ({ head, forkPoint }) }).passes, true);
 });
 
 test('a pull request that is not high-risk passes without reading the record', () => {
-  const reviewed = (): never => assert.fail('the record was read');
-  assert.equal(judge({ reasons: [], reviewed }).passes, true);
+  const readLastReview = (): never => assert.fail('the record was read');
+  assert.equal(judge({ reasons: [], readLastReview }).passes, true);
 });
 
 test('a review of an earlier head, or of this head from another fork point, does not cover it', () => {
@@ -38,7 +45,7 @@ test('a review of an earlier head, or of this head from another fork point, does
     { head: earlier, forkPoint },
     { head, forkPoint: earlier },
   ]) {
-    const { passes, message } = judge({ reviewed: () => covered });
+    const { passes, message } = judge({ readLastReview: () => covered });
     assert.equal(passes, false);
     assert.ok(message.includes(`covers ${covered.head}, forked from ${covered.forkPoint}`), message);
   }
@@ -46,8 +53,8 @@ test('a review of an earlier head, or of this head from another fork point, does
 
 test('a run the pull request has moved past fails, whatever its risk and record', () => {
   for (const reasons of [[], [reason]]) {
-    const reviewed = () => ({ head: earlier, forkPoint });
-    const { passes, message } = judge({ checkedOut: earlier, reasons, reviewed });
+    const readLastReview = () => ({ head: earlier, forkPoint });
+    const { passes, message } = judge({ checkedOut: earlier, reasons, readLastReview });
     assert.equal(passes, false);
     assert.ok(message.includes(`now ${head}, not ${earlier}`), message);
   }
@@ -56,7 +63,6 @@ test('a run the pull request has moved past fails, whatever its risk and record'
 interface GateCase {
   readonly added: string;
   readonly inputs?: object;
-  /** The commits the summary records, given the pull request's own. */
   readonly record?: (head: string, fork: string) => string;
   readonly movedTo?: string;
 }
@@ -68,7 +74,6 @@ const GH = `case "$2" in
 esac
 `;
 
-/** Runs the gate on a pull request whose base moved on since the event. */
 function runGate(context: TestContext, { added, inputs = {}, record, movedTo }: GateCase): EntryRun {
   const { directory, git, commit } = repository(context);
   const fork = commit({ 'a.ts': 'x\n' });
