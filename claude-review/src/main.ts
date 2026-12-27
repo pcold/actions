@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
-import { accessSync, writeFileSync } from 'node:fs';
+import { accessSync, appendFileSync, writeFileSync } from 'node:fs';
 
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import { composeSummary, postFinding, reviewOptions, reviewPrompt, upsertSummary } from './review.ts';
-import type { Outcome } from './review.ts';
-import { highRiskReasons, riskRulesFrom } from './risk.ts';
+import type { Outcome, ReviewedHead } from './review.ts';
+import { forkPointOf, highRiskReasons, riskRulesFrom } from './risk.ts';
 import { PAYERS, required, signInFrom, withInputs, writeIdentityToken } from './signIn.ts';
 
 const environment = withInputs(process.env);
@@ -16,10 +16,11 @@ console.log(signInLine);
 
 accessSync(required(environment, 'CONTRACT'));
 
+const base = required(environment, 'BASE_SHA');
 const head = required(environment, 'HEAD_SHA');
 const standardModel = required(environment, 'STANDARD_MODEL');
 const highRiskModel = required(environment, 'HIGH_RISK_MODEL');
-const reasons = highRiskReasons(riskRulesFrom(environment), required(environment, 'BASE_SHA'), head, process.cwd());
+const reasons = highRiskReasons(riskRulesFrom(environment), base, head, process.cwd());
 const [model, tier] = reasons.length
   ? [highRiskModel, 'high risk']
   : [standardModel, 'standard: no high-risk rule matched'];
@@ -53,14 +54,19 @@ const pull = required(environment, 'PR_NUMBER');
 // Clears the last verdict: a PR watcher wakes only when the verdict changes, and this run may be cancelled.
 upsertSummary(pull, `**Review running** at \`${head.slice(0, 7)}\``);
 let summary: string;
+let reviewed: ReviewedHead | undefined;
 try {
   const outcome = await review();
   outcome.findings.filter(({ posted }) => !posted).forEach((finding) => postFinding(pull, head, finding));
+  // JSON escapes a line break, so no path can add an output of its own.
+  const standing = new Set(outcome.findings.filter(({ posted }) => posted).map(({ path }) => path));
+  appendFileSync(required(environment, 'GITHUB_OUTPUT'), `standing-paths=${JSON.stringify([...standing])}\n`);
   summary = composeSummary(outcome, head);
+  reviewed = { head, forkPoint: forkPointOf(base, head, process.cwd()) };
 } catch (error) {
   const reason = abortController.signal.aborted ? `it ran past ${minutes} minutes` : String(error);
   summary = `**Review incomplete** at \`${head.slice(0, 7)}\`: ${reason}`;
   process.exitCode = 1;
 }
-upsertSummary(pull, `${summary}\n\n${signInLine}`);
+upsertSummary(pull, `${summary}\n\n${signInLine}`, reviewed);
 writeFileSync(`${required(environment, 'RUNNER_TEMP')}/claude-review-messages.json`, JSON.stringify(messages));

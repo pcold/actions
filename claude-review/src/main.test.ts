@@ -15,6 +15,10 @@ interface Run {
   readonly output: string;
   /** The head's short SHA. */
   readonly head: string;
+  /** The record of a completed review of that head. */
+  readonly record: string;
+  /** What the step wrote to $GITHUB_OUTPUT. */
+  readonly outputs: string;
   /** Each comment body the run sent to a `gh` that finds no earlier summary and accepts every write. */
   readonly sent: readonly string[];
 }
@@ -26,10 +30,13 @@ async function runMain(
   environment: object = {},
   added = 'src/a.ts',
 ): Promise<Run> {
-  const { directory, commit } = repository(context);
-  const BASE_SHA = commit({ 'contract.md': 'The contract.' });
+  const { directory, git, commit } = repository(context);
+  const fork = commit({ 'contract.md': 'The contract.' });
+  // The base has moved on since the fork.
+  const BASE_SHA = git('commit-tree', `${fork}^{tree}`, '-p', fork, '-m', 'Later');
   const HEAD_SHA = commit({ [added]: 'x\n' });
   writeFileSync(join(directory, 'sent'), '');
+  writeFileSync(join(directory, 'outputs'), '');
   writeFileSync(
     join(directory, 'gh'),
     `#!/usr/bin/env bash\ncase "$*" in *--jq*) ;; *) jq -c . >> "${directory}/sent" ;; esac\n`,
@@ -50,6 +57,7 @@ async function runMain(
       PATH: `${directory}${delimiter}${process.env.PATH}`,
       HOME: directory,
       RUNNER_TEMP: directory,
+      GITHUB_OUTPUT: join(directory, 'outputs'),
       GITHUB_REPOSITORY: 'o/r',
       PR_NUMBER: '7',
       BASE_SHA,
@@ -65,7 +73,14 @@ async function runMain(
   const [status] = await once(run, 'close');
   const bodies = readFileSync(join(directory, 'sent'), 'utf8').split('\n').filter(Boolean);
   const sent = bodies.map((line) => JSON.parse(line).body);
-  return { status, output: chunks.join(''), head: HEAD_SHA.slice(0, 7), sent };
+  return {
+    status,
+    output: chunks.join(''),
+    head: HEAD_SHA.slice(0, 7),
+    record: `<!-- claude-review-head: ${HEAD_SHA} ${fork} -->`,
+    outputs: readFileSync(join(directory, 'outputs'), 'utf8'),
+    sent,
+  };
 }
 
 interface FakeApi {
@@ -120,16 +135,36 @@ test('a finished review replaces its running notice with the verdict its finding
   const block = { type: 'tool_use', id: 't', name: 'StructuredOutput', input: {} };
   const delta = { type: 'input_json_delta', partial_json: JSON.stringify(outcome) };
   const { environment } = await fakeApi(context, block, delta);
-  const { status, output, head, sent } = await runMain(context, {}, environment);
+  const { status, output, head, record, sent } = await runMain(context, {}, environment);
   assert.equal(status, 0, output);
   const [notice, comment, summary, ...more] = sent;
   assert.equal(notice, running(head));
   assert.equal(comment, '**NIT** New.');
   assert.deepEqual(more, []);
-  assert.ok(summary?.startsWith(`<!-- claude-review -->\nAll read.\n\n**Verdict: BLOCK** at \`${head}\`\n`), summary);
+  const verdict = `All read.\n\n**Verdict: BLOCK** at \`${head}\`\n`;
+  assert.ok(summary?.startsWith(`<!-- claude-review -->\n${record}\n${verdict}`), summary);
   assert.ok(summary?.endsWith(`\n\n${SIGN_IN}`));
   assert.ok(output.includes(SIGN_IN), output);
   assert.doesNotMatch(output, /dummy-token/);
+});
+
+test('a finished review outputs each file with a finding that still stands, on one line', async (context) => {
+  const standing = { line: 1, severity: 'NIT', body: 'Still open.', posted: true };
+  const outcome = {
+    findings: [
+      { ...standing, path: 'a.ts' },
+      { ...standing, path: 'a.ts', line: 9 },
+      { ...standing, path: 'b\nforged=1.ts' },
+      { ...standing, path: 'new.ts', posted: false },
+    ],
+    notes: '',
+  };
+  const block = { type: 'tool_use', id: 't', name: 'StructuredOutput', input: {} };
+  const delta = { type: 'input_json_delta', partial_json: JSON.stringify(outcome) };
+  const { environment } = await fakeApi(context, block, delta);
+  const { status, output, outputs } = await runMain(context, {}, environment);
+  assert.equal(status, 0, output);
+  assert.equal(outputs, 'standing-paths=["a.ts","b\\nforged=1.ts"]\n');
 });
 
 test('a run that ends in prose is incomplete, and a verdict in that prose never reaches the PR', async (context) => {
@@ -151,11 +186,12 @@ test('a run that hits its turn cap says so and fails', async (context) => {
   assert.match(sent.at(-1) ?? '', new RegExp(incomplete));
 });
 
-test('a run past its timeout posts itself as incomplete, with the sign-in last, and fails', async (context) => {
-  const { status, output, head, sent } = await runMain(context, { 'timeout-minutes': '0' });
+test('a run past its timeout posts itself as incomplete, with no record or output, and fails', async (context) => {
+  const { status, output, head, outputs, sent } = await runMain(context, { 'timeout-minutes': '0' });
   assert.equal(status, 1, output);
   const incomplete = `<!-- claude-review -->\n**Review incomplete** at \`${head}\`: it ran past 0 minutes`;
   assert.deepEqual(sent, [running(head), `${incomplete}\n\n${SIGN_IN}`]);
+  assert.equal(outputs, '');
 });
 
 test('a refused sign-in fails before anything reaches GitHub', async (context) => {

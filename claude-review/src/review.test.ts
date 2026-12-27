@@ -5,7 +5,7 @@ import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 
-import { composeSummary, postFinding, reviewOptions, reviewPrompt, upsertSummary } from './review.ts';
+import { composeSummary, postFinding, reviewedHead, reviewOptions, reviewPrompt, upsertSummary } from './review.ts';
 import type { Finding } from './review.ts';
 
 const HEAD = '0123456789abcdef0123456789abcdef01234567';
@@ -190,4 +190,51 @@ test('a later summary edits the first in place', (context) => {
   assert.deepEqual(written(), [
     { call: 'repos/o/r/issues/comments/3 PATCH', payload: { body: '<!-- claude-review -->\nNew.' } },
   ]);
+});
+
+const FORK = 'f'.repeat(40);
+const RECORD = `<!-- claude-review-head: ${HEAD} ${FORK} -->`;
+const COVERED = { head: HEAD, forkPoint: FORK };
+const reviewedSummary = { ...summary, body: `<!-- claude-review -->\n${RECORD}\nOld.` };
+
+function bodies(written: () => unknown[]): unknown[] {
+  return (written() as { payload: { body: string } }[]).map(({ payload }) => payload.body);
+}
+
+test('a completed review records its head and fork point in place of the earlier record', (context) => {
+  const covered = { head: 'a'.repeat(40), forkPoint: 'b'.repeat(40) };
+  const written = fakeGh(context, { comments: [reviewedSummary] });
+  upsertSummary('7', 'New.', covered);
+  const record = `<!-- claude-review-head: ${covered.head} ${covered.forkPoint} -->`;
+  assert.deepEqual(bodies(written), [`<!-- claude-review -->\n${record}\nNew.`]);
+});
+
+test('a running or incomplete review keeps the record of the last completed one', (context) => {
+  const written = fakeGh(context, { comments: [quote, reviewedSummary] });
+  upsertSummary('7', '**Review running**');
+  assert.deepEqual(bodies(written), [`<!-- claude-review -->\n${RECORD}\n**Review running**`]);
+});
+
+test('the reviewed head is read from under the marker, however the line ends', (context) => {
+  for (const body of [reviewedSummary.body, reviewedSummary.body.replaceAll('\n', '\r\n')]) {
+    fakeGh(context, { comments: [record, { ...summary, body }] });
+    assert.deepEqual(reviewedHead('7'), COVERED);
+  }
+});
+
+test('a record quoted further down, malformed or in a comment that is not ours counts for nothing', (context) => {
+  const ignored = [
+    { ...summary, body: `<!-- claude-review -->\nThe model says:\n${RECORD}\n` },
+    { ...summary, body: `<!-- claude-review --> ${RECORD}\n` },
+    { ...summary, body: `<!-- claude-review -->\n> ${RECORD}\n` },
+    { ...summary, body: `<!-- claude-review -->\n<!-- claude-review-head: ${HEAD} -->\n` },
+    { ...quote, body: reviewedSummary.body },
+    { ...record, body: `Quoted:\n${reviewedSummary.body}` },
+  ];
+  for (const comment of ignored) {
+    const written = fakeGh(context, { comments: [comment] });
+    assert.equal(reviewedHead('7'), undefined, comment.body);
+    upsertSummary('7', 'New.');
+    assert.deepEqual(bodies(written), ['<!-- claude-review -->\nNew.']);
+  }
 });
