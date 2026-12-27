@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict';
+import { accessSync, writeFileSync } from 'node:fs';
+
+import { query } from '@anthropic-ai/claude-agent-sdk';
+import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
+
+import { composeSummary, postFinding, reviewOptions, reviewPrompt, upsertSummary } from './review.ts';
+import type { Outcome } from './review.ts';
+import { PAYERS, required, signInFrom, withInputs, writeIdentityToken } from './signIn.ts';
+
+const environment = withInputs(process.env);
+const signIn = signInFrom(environment);
+const signInLine = `Review auth: \`${signIn}\` (${PAYERS[signIn]})`;
+console.log(signInLine);
+
+accessSync(required(environment, 'CONTRACT'));
+if (signIn === 'api') {
+  await writeIdentityToken(environment);
+  const warn = (error: unknown): void => console.log(`::warning::Refreshing the OIDC token failed: ${String(error)}`);
+  // GitHub's tokens last minutes.
+  setInterval(() => void writeIdentityToken(environment).catch(warn), 4 * 60_000).unref();
+}
+
+const minutes = Number(required(environment, 'TIMEOUT_MINUTES'));
+const abortController = new AbortController();
+setTimeout(() => abortController.abort(), minutes * 60_000).unref();
+const options = { ...reviewOptions(environment), abortController };
+const messages: SDKMessage[] = [];
+
+async function review(): Promise<Outcome> {
+  // Throws the reason after an error result, such as the turn cap.
+  for await (const message of query({ prompt: reviewPrompt(environment), options })) {
+    messages.push(message);
+  }
+  const result = messages.find((message) => message.type === 'result');
+  // Not the prose it ended on, which may name a verdict.
+  assert(result?.subtype === 'success' && result.structured_output, 'the run returned no findings');
+  return result.structured_output as Outcome;
+}
+
+const pull = required(environment, 'PR_NUMBER');
+const head = required(environment, 'HEAD_SHA');
+// Clears the last verdict: a PR watcher wakes only when the verdict changes, and this run may be cancelled.
+upsertSummary(pull, `**Review running** at \`${head.slice(0, 7)}\``);
+let summary: string;
+try {
+  const outcome = await review();
+  outcome.findings.filter(({ posted }) => !posted).forEach((finding) => postFinding(pull, head, finding));
+  summary = composeSummary(outcome, head);
+} catch (error) {
+  const reason = abortController.signal.aborted ? `it ran past ${minutes} minutes` : String(error);
+  summary = `**Review incomplete** at \`${head.slice(0, 7)}\`: ${reason}`;
+  process.exitCode = 1;
+}
+upsertSummary(pull, `${summary}\n\n${signInLine}`);
+writeFileSync(`${required(environment, 'RUNNER_TEMP')}/claude-review-messages.json`, JSON.stringify(messages));
