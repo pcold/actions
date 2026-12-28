@@ -1,0 +1,43 @@
+name: Self-review
+
+on:
+  pull_request:
+    # synchronize and edited start no review; they only check the head again.
+    types: [opened, reopened, labeled, synchronize, edited]
+
+permissions: {}
+
+# Local paths, never @main, so that each pull request is reviewed by its own code.
+jobs:
+  review:
+    # GitHub gives a fork's run no secrets and no token that can comment.
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event.action != 'labeled' || github.event.label.name == 're-review')
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write # Unused on sub, but GitHub refuses to start the workflow without it.
+    uses: ./.github/workflows/claude-review.yml
+    with:
+      contract: .github/review-contract.md
+      rule-files: '- README.md'
+    secrets:
+      CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  head-review:
+    needs: review
+    if: always()
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/review-at-head.yml
+    with:
+      high-risk-changed-files: '1' # Holds every pull request, not only the high-risk ones.
+
+  resolve-threads:
+    needs: review
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: ./.github/workflows/resolve-stale-threads.yml

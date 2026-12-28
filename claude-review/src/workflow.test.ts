@@ -174,6 +174,22 @@ test("the action runs from the workflow's own commit, checked out after the PR, 
   }
 });
 
+test('this repository reviews each pull request with its own code, and only on pull_request', () => {
+  const { on, permissions, jobs } = readYaml('../../.github/workflows/self-review.yml');
+  assert.deepEqual(Object.keys(on), ['pull_request']);
+  assert.deepEqual(permissions, {});
+  const called: Record<string, readonly [file: string, job: any]> = {
+    review: ['claude-review.yml', review],
+    'head-review': ['review-at-head.yml', gate],
+    'resolve-threads': ['resolve-stale-threads.yml', resolver],
+  };
+  assert.deepEqual(Object.keys(jobs), Object.keys(called));
+  for (const [id, [file, job]] of Object.entries(called)) {
+    assert.equal(jobs[id].uses, `./.github/workflows/${file}`);
+    assert.deepEqual(jobs[id].permissions, job.permissions, id);
+  }
+});
+
 test('the workflow never names an API key', () => {
   assert.doesNotMatch(readFileSync(join(GITHUB_DIRECTORY, 'workflows/claude-review.yml'), 'utf8'), /ANTHROPIC_API_KEY/);
 });
