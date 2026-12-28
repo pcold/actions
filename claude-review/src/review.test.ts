@@ -8,8 +8,12 @@ import type { TestContext } from 'node:test';
 import { recordLine } from './fixtures.ts';
 import {
   composeSummary,
+  findingsBlock,
   lastCompletedReview,
+  NIT_CAP,
+  nitsBlockFrom,
   postFinding,
+  prepareFindings,
   reviewOptions,
   reviewPrompt,
   upsertSummary,
@@ -28,8 +32,8 @@ const ENVIRONMENT = {
 };
 const MODEL = 'claude-sonnet-5-6';
 
-function finding(severity: Finding['severity'], posted = false): Finding {
-  return { path: 'src/A.kt', line: 4, severity, body: 'Wrong.', posted };
+function finding(severity: Finding['severity'], posted = false, category?: string): Finding {
+  return { path: 'src/A.kt', line: 4, severity, body: 'Wrong.', posted, category };
 }
 
 function verdictOf(...findings: readonly Finding[]): string | undefined {
@@ -41,6 +45,50 @@ test('the verdict is the one its worst finding earns', () => {
   assert.equal(verdictOf(finding('NIT')), 'CLEAN');
   assert.equal(verdictOf(finding('NIT'), finding('NEEDS JUSTIFICATION')), 'PROCEED WITH JUSTIFICATIONS');
   assert.equal(verdictOf(finding('NEEDS JUSTIFICATION'), finding('DEFECT')), 'BLOCK');
+});
+
+test('NITs alone do not block, a defect still does, and nits-block makes a NIT block', () => {
+  assert.equal(findingsBlock([finding('NIT')], false), false);
+  assert.equal(findingsBlock([finding('DEFECT'), finding('NIT')], false), true);
+  assert.equal(findingsBlock([finding('NEEDS JUSTIFICATION')], false), true);
+  assert.equal(findingsBlock([finding('NIT')], true), true);
+  assert.equal(nitsBlockFrom({}), false);
+  assert.equal(nitsBlockFrom({ NITS_BLOCK: '' }), false);
+  assert.equal(nitsBlockFrom({ NITS_BLOCK: 'false' }), false);
+  assert.equal(nitsBlockFrom({ NITS_BLOCK: 'true' }), true);
+  assert.throws(() => nitsBlockFrom({ NITS_BLOCK: 'yes' }), /NITS_BLOCK is "yes"/);
+});
+
+test('nits-block makes a NIT-only review BLOCK, and leaves an empty review CLEAN', () => {
+  assert.match(composeSummary({ findings: [finding('NIT')], notes: '' }, HEAD, true), /\*\*Verdict: BLOCK\*\*/);
+  assert.match(composeSummary({ findings: [], notes: '' }, HEAD, true), /\*\*Verdict: CLEAN\*\*/);
+});
+
+test('prepareFindings keeps the first new NITs up to the cap and tags each one', () => {
+  const nits = [1, 2, 3, 4, 5].map((line) => ({ ...finding('NIT', false, line === 1 ? 'style' : 'nope'), line }));
+  const prepared = prepareFindings([finding('DEFECT'), ...nits]);
+  assert.equal(prepared.filter(({ severity, posted }) => severity === 'NIT' && !posted).length, NIT_CAP);
+  assert.deepEqual(
+    prepared.filter(({ severity }) => severity === 'NIT').map(({ category, line }) => [category, line]),
+    [
+      ['style', 1],
+      ['other', 2],
+      ['other', 3],
+    ],
+  );
+  assert.equal(prepared[0]?.severity, 'DEFECT');
+  assert.equal(prepared[0]?.category, '');
+});
+
+test('a posted NIT stays even after the cap, so its file can remain standing', () => {
+  const nits = [1, 2, 3].map((line) => ({ ...finding('NIT', false, 'style'), line }));
+  const standing = { ...finding('NIT', true, 'docs'), path: 'src/b.ts' };
+  const prepared = prepareFindings([...nits, standing, { ...finding('NIT', false, 'clarity'), line: 9 }]);
+  assert.deepEqual(
+    prepared.filter(({ posted }) => posted).map(({ path, category }) => [path, category]),
+    [['src/b.ts', 'docs']],
+  );
+  assert.equal(prepared.filter(({ severity, posted }) => severity === 'NIT' && !posted).length, NIT_CAP);
 });
 
 test('a finding an open thread already carries still counts', () => {
@@ -70,6 +118,19 @@ test('the prompt says how to mark a new finding, and which earlier ones to retur
   const prompt = reviewPrompt(ENVIRONMENT).replaceAll(/\s+/g, ' ');
   assert.ok(prompt.includes('posted is false. Also return, posted true, each open earlier finding, in any file,'));
   assert.ok(prompt.includes('that stands and was not deferred or declined with reason.'));
+});
+
+test('the prompt skips linter and formatter NITs, caps them, and asks for a category tag', () => {
+  const prompt = reviewPrompt(ENVIRONMENT).replaceAll(/\s+/g, ' ');
+  assert.ok(prompt.includes('Skip a NIT that a linter or formatter already covers.'));
+  assert.ok(prompt.includes(`Return at most ${NIT_CAP} new NITs, the most useful first.`));
+  assert.ok(prompt.includes('That limit does not apply to an earlier finding with posted true.'));
+  assert.ok(prompt.includes('Each NIT has category one of naming, style, docs, tests, clarity, other.'));
+  const schema = reviewOptions(ENVIRONMENT, MODEL).outputFormat?.schema as {
+    properties: { findings: { items: { properties: { category: unknown }; required: string[] } } };
+  };
+  assert.deepEqual(schema.properties.findings.items.properties.category, { type: 'string' });
+  assert.ok(schema.properties.findings.items.required.includes('category'));
 });
 
 test('a prompt without a contract is refused', () => {
@@ -167,6 +228,17 @@ test('a finding becomes a comment on its line at the head', (context) => {
   ]);
 });
 
+test('a NIT comment carries its category tag', (context) => {
+  const written = fakeGh(context, {});
+  postFinding('7', HEAD, finding('NIT', false, 'style'));
+  assert.deepEqual(written(), [
+    {
+      call: 'repos/o/r/pulls/7/comments POST',
+      payload: { commit_id: HEAD, path: 'src/A.kt', line: 4, side: 'RIGHT', body: '**NIT** [style] Wrong.' },
+    },
+  ]);
+});
+
 test('a finding on a line GitHub refuses gets a comment of its own, which no later summary overwrites', (context) => {
   const written = fakeGh(context, { failure: 'gh: Validation Failed (HTTP 422)' });
   postFinding('7', HEAD, finding('DEFECT'));
@@ -202,6 +274,7 @@ test('a later summary edits the first in place', (context) => {
 
 const FORK = 'f'.repeat(40);
 const RECORD = `<!-- claude-review-head: ${HEAD} ${FORK} WyJzcmMvYS50cyJd -->`;
+const BLOCKING_RECORD = `<!-- claude-review-head: ${HEAD} ${FORK} WyJzcmMvYS50cyJd 1 -->`;
 const COMPLETED = { head: HEAD, forkPoint: FORK, standingPaths: ['src/a.ts'] };
 const completedSummary = { ...summary, body: `<!-- claude-review -->\n${RECORD}\nOld.` };
 
@@ -227,6 +300,16 @@ test('the last completed review is read from under the marker, however the line 
     fakeGh(context, { comments: [record, { ...summary, body }] });
     assert.deepEqual(lastCompletedReview('7'), COMPLETED);
   }
+});
+
+test('a record may say whether the review has blocking findings', (context) => {
+  fakeGh(context, { comments: [{ ...summary, body: `<!-- claude-review -->\n${BLOCKING_RECORD}\nOld.` }] });
+  assert.deepEqual(lastCompletedReview('7'), { ...COMPLETED, blocking: true });
+  const written = fakeGh(context, {});
+  upsertSummary('7', 'New.', { ...COMPLETED, blocking: false });
+  assert.deepEqual(bodies(written), [
+    `<!-- claude-review -->\n<!-- claude-review-head: ${HEAD} ${FORK} WyJzcmMvYS50cyJd 0 -->\nNew.`,
+  ]);
 });
 
 test('no standing path can close the record or show a verdict, and each is read back whole', (context) => {

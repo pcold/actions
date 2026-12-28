@@ -35,6 +35,15 @@ test('a high-risk pull request passes once a completed review covers its head', 
   assert.equal(judge({ readLastReview: () => ({ head, forkPoint }) }).passes, true);
 });
 
+test('a covering review whose only findings are NITs passes, and a blocking review fails', () => {
+  assert.equal(judge({ readLastReview: () => ({ head, forkPoint, blocking: false }) }).passes, true);
+  const blocked = judge({ readLastReview: () => ({ head, forkPoint, blocking: true }) });
+  assert.equal(blocked.passes, false);
+  assert.match(blocked.message, /blocking findings/);
+  assert.match(blocked.message, /pull request description/);
+  assert.match(blocked.message, /re-review label/);
+});
+
 test('a pull request that is not high-risk passes without reading the record', () => {
   const readLastReview = (): never => assert.fail('the record was read');
   assert.equal(judge({ reasons: [], readLastReview }).passes, true);
@@ -65,6 +74,7 @@ interface GateCase {
   readonly inputs?: object;
   readonly record?: (head: string, fork: string) => string;
   readonly movedTo?: string;
+  readonly blocking?: boolean;
 }
 
 const GH = `case "$2" in
@@ -74,17 +84,18 @@ const GH = `case "$2" in
 esac
 `;
 
-function runGate(context: TestContext, { added, inputs = {}, record, movedTo }: GateCase): EntryRun {
+function runGate(context: TestContext, { added, inputs = {}, record, movedTo, blocking }: GateCase): EntryRun {
   const { directory, git, commit } = repository(context);
   const fork = commit({ 'a.ts': 'x\n' });
   const HEAD_SHA = commit({ [added]: 'x\n' });
   const base = git('commit-tree', `${fork}^{tree}`, '-p', fork, '-m', 'Later');
-  const body = `<!-- claude-review -->\n${record?.(HEAD_SHA, fork)}\nDone.`;
+  const line = record?.(HEAD_SHA, fork) ?? (blocking === undefined ? undefined : recordLine(HEAD_SHA, fork, [], blocking));
+  const body = `<!-- claude-review -->\n${line}\nDone.`;
   return runWithoutPackages(context, 'gate.ts', {
     gh: GH,
     files: {
       'pull.json': { base: { sha: base }, head: { sha: movedTo ?? HEAD_SHA } },
-      'comments.json': record ? [{ id: 1, user: { login: 'github-actions[bot]' }, body }] : [],
+      'comments.json': line ? [{ id: 1, user: { login: 'github-actions[bot]' }, body }] : [],
     },
     environment: { HEAD_SHA, INPUTS: JSON.stringify({ ...defaultInputs(), ...inputs }) },
     cwd: directory,
@@ -109,6 +120,15 @@ test("the gate judges risk by the caller's inputs, and reads no comment when the
   const inputs = { 'high-risk-paths': 'src/a.ts' };
   assert.equal(runGate(context, { added: 'src/a.ts', inputs }).status, 1);
   assert.equal(runGate(context, { added: 'src/auth/a.ts', inputs }).status, 0);
+});
+
+test('the gate passes a NIT-only review and fails a review with blocking findings', (context) => {
+  const added = 'src/auth/a.ts';
+  const nits = runGate(context, { added, blocking: false });
+  assert.equal(nits.status, 0, nits.output);
+  const blocked = runGate(context, { added, blocking: true });
+  assert.equal(blocked.status, 1, blocked.output);
+  assert.match(blocked.output, /blocking findings/);
 });
 
 test('the gate fails when the pull request has moved on, or when it cannot tell', (context) => {

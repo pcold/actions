@@ -6,6 +6,11 @@ import { required } from './signIn.ts';
 
 export const SEVERITIES = ['DEFECT', 'NEEDS JUSTIFICATION', 'NIT'] as const;
 
+/** About this many new NITs per review. Extra new ones are dropped. A NIT with `posted: true` is kept, because it still stands. */
+export const NIT_CAP = 3;
+
+export const NIT_CATEGORIES = ['naming', 'style', 'docs', 'tests', 'clarity', 'other'] as const;
+
 export interface Finding {
   readonly path: string;
   readonly line: number;
@@ -13,6 +18,8 @@ export interface Finding {
   readonly body: string;
   /** An open thread or a comment already carries it, so it counts toward the verdict but is not posted again. */
   readonly posted: boolean;
+  /** A short tag on a NIT, so a harness can count recurring ones. Empty on any other severity. */
+  readonly category?: string;
 }
 
 export interface Outcome {
@@ -34,15 +41,65 @@ const OUTCOME_SCHEMA = objectOf({
       severity: { enum: SEVERITIES },
       body: { type: 'string' },
       posted: { type: 'boolean' },
+      category: { type: 'string' },
     }),
   },
   notes: { type: 'string' },
 });
 
+/** `nits-block` unset or empty is false, so a caller that never heard of the input keeps today's default. */
+export function nitsBlockFrom(environment: NodeJS.ProcessEnv): boolean {
+  const value = environment.NITS_BLOCK || 'false';
+  if (value !== 'true' && value !== 'false') {
+    throw new Error(`NITS_BLOCK is ${JSON.stringify(value)}; it must be true or false`);
+  }
+  return value === 'true';
+}
+
+export function isBlocking(finding: Finding, nitsBlock: boolean): boolean {
+  return finding.severity !== 'NIT' || nitsBlock;
+}
+
+export function findingsBlock(findings: readonly Finding[], nitsBlock: boolean): boolean {
+  return findings.some((finding) => isBlocking(finding, nitsBlock));
+}
+
+function nitCategory(category: string | undefined): string {
+  const tag = (category ?? '')
+    .trim()
+    .toLowerCase()
+    .replaceAll(/[^a-z0-9-]+/g, '-')
+    .replaceAll(/^-|-$/g, '');
+  return (NIT_CATEGORIES as readonly string[]).includes(tag) ? tag : 'other';
+}
+
+/** Caps new NITs and gives each NIT a category. Posted NITs, DEFECT, and NEEDS JUSTIFICATION stay. */
+export function prepareFindings(findings: readonly Finding[]): Finding[] {
+  let nits = 0;
+  return findings.flatMap((finding) => {
+    if (finding.severity !== 'NIT') {
+      return [{ ...finding, category: '' }];
+    }
+    if (finding.posted) {
+      return [{ ...finding, category: nitCategory(finding.category) }];
+    }
+    nits += 1;
+    return nits <= NIT_CAP ? [{ ...finding, category: nitCategory(finding.category) }] : [];
+  });
+}
+
 /** The verdict follows all the model's text, since a PR watcher takes the last line that names one. */
-export function composeSummary({ findings, notes }: Outcome, head: string): string {
+export function composeSummary({ findings, notes }: Outcome, head: string, nitsBlock = false): string {
   const count = (severity: string): number => findings.filter((finding) => finding.severity === severity).length;
-  const verdict = count('DEFECT') ? 'BLOCK' : count('NEEDS JUSTIFICATION') ? 'PROCEED WITH JUSTIFICATIONS' : 'CLEAN';
+  const verdict = nitsBlock
+    ? findings.length
+      ? 'BLOCK'
+      : 'CLEAN'
+    : count('DEFECT')
+      ? 'BLOCK'
+      : count('NEEDS JUSTIFICATION')
+        ? 'PROCEED WITH JUSTIFICATIONS'
+        : 'CLEAN';
   return [
     notes,
     '',
@@ -65,6 +122,9 @@ Return the structured output:
 - findings: a DEFECT is a MUST violation or a bug, NEEDS JUSTIFICATION a SHOULD violation, NIT the rest. line is at
   the head, from Read or Grep, never counted in the diff. body says what is wrong and the fix. posted is false. Also
   return, posted true, each open earlier finding, in any file, that stands and was not deferred or declined with reason.
+  Skip a NIT that a linter or formatter already covers. Return at most ${NIT_CAP} new NITs, the most useful first.
+  That limit does not apply to an earlier finding with posted true. Each NIT has category one of
+  ${NIT_CATEGORIES.join(', ')}. Any other finding has category "".
 - notes: a few lines on which open threads the changes fixed, and what you did not check.
 
 ${environment.INSTRUCTIONS}`;
@@ -99,13 +159,16 @@ export function reviewOptions(environment: NodeJS.ProcessEnv, model: string): Op
 // PR watchers outside this action find the summary by this marker.
 const SUMMARY_MARKER = '<!-- claude-review -->';
 // GitHub's editor saves CRLF.
-const RECORD = /^<!-- claude-review -->\r?\n<!-- claude-review-head: ([0-9a-f]{40}) ([0-9a-f]{40}) ([\w+/=]+) -->\r?\n/;
+const RECORD =
+  /^<!-- claude-review -->\r?\n<!-- claude-review-head: ([0-9a-f]{40}) ([0-9a-f]{40}) ([\w+/=]+)(?: ([01]))? -->\r?\n/;
 
 export interface CompletedReview {
   readonly head: string;
   readonly forkPoint: string;
   /** The files with an earlier finding that still stands. */
   readonly standingPaths: readonly string[];
+  /** True when the review has a finding that blocks the head-review gate. Missing on a record from before this field. */
+  readonly blocking?: boolean;
 }
 
 function gh(path: string, flags: readonly string[], payload?: object): string {
@@ -122,8 +185,9 @@ export function severityPrefix(severity: Finding['severity']): string {
   return `**${severity}** `;
 }
 
-export function postFinding(pull: string, head: string, { path, line, severity, body }: Finding): void {
-  const comment = { commit_id: head, path, line, side: 'RIGHT', body: `${severityPrefix(severity)}${body}` };
+export function postFinding(pull: string, head: string, { path, line, severity, body, category }: Finding): void {
+  const tag = severity === 'NIT' ? `[${nitCategory(category)}] ` : '';
+  const comment = { commit_id: head, path, line, side: 'RIGHT', body: `${severityPrefix(severity)}${tag}${body}` };
   try {
     gh(`pulls/${pull}/comments`, ['--method', 'POST'], comment);
   } catch (error) {
@@ -149,21 +213,27 @@ function findSummary(pull: string): Summary | undefined {
 }
 
 /** In base64, so that no path can close the comment or show a PR watcher a verdict. */
-function recordOf({ head, forkPoint, standingPaths }: CompletedReview): string {
+function recordOf({ head, forkPoint, standingPaths, blocking }: CompletedReview): string {
   const encoded = Buffer.from(JSON.stringify(standingPaths)).toString('base64');
-  return `<!-- claude-review-head: ${head} ${forkPoint} ${encoded} -->`;
+  const flag = blocking === undefined ? '' : ` ${blocking ? 1 : 0}`;
+  return `<!-- claude-review-head: ${head} ${forkPoint} ${encoded}${flag} -->`;
 }
 
 /** Never throws: anyone who may edit the comment can break its record, and every review reads it. */
 function recordIn(summary: Summary | undefined): CompletedReview | undefined {
-  const [, head, forkPoint, encoded] = RECORD.exec(summary?.body ?? '') ?? [];
+  const [, head, forkPoint, encoded, flag] = RECORD.exec(summary?.body ?? '') ?? [];
   if (!head || !forkPoint || !encoded) {
     return undefined;
   }
   try {
     const paths: unknown = JSON.parse(Buffer.from(encoded, 'base64').toString());
     const valid = Array.isArray(paths) && paths.every((path) => typeof path === 'string');
-    return valid ? { head, forkPoint, standingPaths: paths } : undefined;
+    if (!valid) {
+      return undefined;
+    }
+    return flag === undefined
+      ? { head, forkPoint, standingPaths: paths }
+      : { head, forkPoint, standingPaths: paths, blocking: flag === '1' };
   } catch {
     return undefined;
   }

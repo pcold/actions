@@ -29,6 +29,16 @@ export function judgeHead({
   }
   const last = readLastReview();
   if (last?.head === currentHead && last.forkPoint === forkPoint) {
+    if (last.blocking) {
+      return {
+        passes: false,
+        message: [
+          `The completed review of ${currentHead} has blocking findings.`,
+          'Fix a DEFECT. For NEEDS JUSTIFICATION, put the justification in the pull request description.',
+          'Then add the re-review label.',
+        ].join(' '),
+      };
+    }
     return { passes: true, message: `A completed review covers the head ${currentHead}, forked from ${forkPoint}.` };
   }
   const recorded = last
