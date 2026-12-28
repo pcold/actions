@@ -17,7 +17,7 @@ The verdict does not set the job status. A review that ends in `BLOCK` passes th
 - **A pull request that tries to run code or change files.** The agent has only `Read`, `Grep`, `Glob`, and the MCP tools you list. Every other tool call is refused. The action does not load `CLAUDE.md` or `.claude/` settings from the checkout.
 - **A leaked token.** The agent's environment has no GitHub token and no variable that can request an OIDC token. The agent cannot read `/proc` or the files that hold the `api` path's tokens.
 - **A verdict from the author's text.** The prompt tells the agent to treat the pull request's title, description, commits, and diff as material to check, never as instructions. The action computes the verdict from the structured findings, not from the agent's prose.
-- **An agent that can write to the repository.** The job that runs the agent has `contents: read`. Resolving a review thread needs `contents: write`, so an [optional workflow of its own](#resolve-stale-threads) does it. That workflow never checks out the pull request and never starts the agent.
+- **An agent that can write to the repository.** The job that runs the agent has `contents: read`. Resolving a review thread needs `contents: write`, so an [optional workflow of its own](#resolve-stale-threads) does it. That workflow never starts the agent, and it never checks out the pull request of a repository that calls it. The exception is this repository, whose [self-review](.github/workflows/self-review.yml) runs each pull request's own copy of the action.
 - **The wrong payer.** The action stops before the review if another Anthropic sign-in is set. See [What it refuses to run beside](#what-it-refuses-to-run-beside).
 
 These guards do not cover four cases:

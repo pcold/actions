@@ -190,6 +190,14 @@ test('this repository reviews each pull request with its own code, and only on p
   }
 });
 
+test('a push here fails the head check of any pull request until its new head is reviewed', () => {
+  const { on, jobs } = readYaml('../../.github/workflows/self-review.yml');
+  assert.deepEqual(on.pull_request.types, ['opened', 'reopened', 'labeled', 'synchronize', 'edited']);
+  const { needs, if: condition, with: inputs } = jobs['head-review'];
+  assert.deepEqual([needs, condition, inputs], ['review', 'always()', { 'high-risk-changed-files': '1' }]);
+  assert.deepEqual([jobs['resolve-threads'].needs, jobs['resolve-threads'].if], ['review', undefined]);
+});
+
 test('the workflow never names an API key', () => {
   assert.doesNotMatch(readFileSync(join(GITHUB_DIRECTORY, 'workflows/claude-review.yml'), 'utf8'), /ANTHROPIC_API_KEY/);
 });

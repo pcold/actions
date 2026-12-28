@@ -35,6 +35,7 @@ jobs:
     with:
       high-risk-changed-files: '1' # Holds every pull request, not only the high-risk ones.
 
+  # Runs the pull request's code with contents: write. Only people who can push here get that token: a fork's is read-only.
   resolve-threads:
     needs: review
     permissions:
