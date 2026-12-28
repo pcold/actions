@@ -5,8 +5,8 @@ set -euo pipefail
 # shellcheck source=pick-runner.sh
 source "$(dirname "$0")/pick-runner.sh"
 
-repo_visibility=$(visibility || true)
-if [[ $repo_visibility == public || -z $repo_visibility ]]; then
+repo_visibility=$(visibility) || repo_visibility=''
+if [[ $repo_visibility != private && $repo_visibility != internal ]]; then
   echo "Skipping keepalive: a public repository never uses a self-hosted runner."
   exit 0
 fi

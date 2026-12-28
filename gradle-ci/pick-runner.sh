@@ -49,8 +49,8 @@ online_named() {
   fi
   local runners
   runners=$(GH_TOKEN=$token gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runners")
-  jq -es --arg name "$name" \
-    '[.[].runners[]? | select(.status == "online" and .name == $name)] | length > 0' \
+  jq -es --arg name "$name" --arg label "$self_hosted_label" \
+    '[.[].runners[]? | select(.status == "online" and .name == $name and ([.labels[]?.name] | index($label) != null))] | length > 0' \
     <<< "$runners" | grep -qx true
 }
 
@@ -130,8 +130,8 @@ pick() {
   fi
 
   local repo_visibility
-  repo_visibility=$(visibility || true)
-  if [[ $repo_visibility == public || -z $repo_visibility ]]; then
+  repo_visibility=$(visibility) || repo_visibility=''
+  if [[ $repo_visibility != private && $repo_visibility != internal ]]; then
     hosted "Hosted: a public repository never uses a self-hosted runner." warn
     return
   fi

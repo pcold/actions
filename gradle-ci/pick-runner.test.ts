@@ -226,6 +226,35 @@ test('an unset HEAD_REPOSITORY goes hosted', (context) => {
   assert.equal(result.label, 'ubuntu-latest');
 });
 
+test('a failed visibility lookup goes hosted', (context) => {
+  const directory = temporaryDirectory(context);
+  const bin = join(directory, 'bin');
+  mkdirSync(bin);
+  writeMock(
+    bin,
+    'gh',
+    `
+      printf '%s\\n' '{"message":"Bad credentials"}'
+      exit 1
+    `,
+  );
+  const output = join(directory, 'output');
+  writeFileSync(output, '');
+  const { status, stdout, stderr } = spawnSync('bash', [SCRIPT], {
+    cwd: directory,
+    env: {
+      PATH: `${bin}${delimiter}${process.env.PATH}`,
+      GITHUB_OUTPUT: output,
+      GITHUB_REPOSITORY: 'owner/repo',
+      SELF_HOSTED: 'true',
+      HEAD_REPOSITORY: 'owner/repo',
+    },
+    encoding: 'utf8',
+  });
+  assert.equal(status, 0, stdout + stderr);
+  assert.match(readFileSync(output, 'utf8'), /^label=ubuntu-latest$/m);
+});
+
 test('a public repository goes hosted no matter what', (context) => {
   for (const pick of [
     { selfHosted: 'true', visibility: 'public', online: true },

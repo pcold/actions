@@ -440,6 +440,15 @@ test('the default caller still runs Gradle on ubuntu-latest under the same check
   const fixture = readYaml('../../.github/workflows/gradle-ci-test.yml').jobs.fixture;
   assert.equal(fixture.with['self-hosted'], undefined);
   assert.equal(fixture.with['java-version'], '21');
+  const groupOf = (result: string): string =>
+    render(gradle.concurrency.group, { ...skipped, needs: { 'pick-runner': { result, outputs: {} } } });
+  assert.equal(groupOf('skipped'), groupOf('failure'));
+  assert.equal(groupOf('success'), groupOf('skipped'));
+  assert.notEqual(groupOf('cancelled'), groupOf('skipped'));
+  const failStep = steps[0];
+  assert.equal(failStep.if, "needs.pick-runner.result == 'cancelled'");
+  assert.equal(evaluate(failStep.if, skipped), false);
+  assert.equal(evaluate(failStep.if, { ...skipped, needs: { 'pick-runner': { result: 'cancelled', outputs: {} } } }), true);
 });
 
 test('the job that keeps the required name passes only if the called workflow did', (context) => {
