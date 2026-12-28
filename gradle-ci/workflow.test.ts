@@ -27,6 +27,7 @@ interface Context {
   readonly steps?: any;
   readonly runner?: any;
   readonly needs?: any;
+  readonly cancelled?: boolean;
 }
 
 /** These operators mean the same in JavaScript, except that GitHub's `==` ignores case. */
@@ -37,7 +38,7 @@ function evaluate(expression: string, context: Context): unknown {
     at,
     context.inputs,
     JSON.stringify,
-    () => false,
+    () => context.cancelled === true,
     () => true,
   );
 }
@@ -269,7 +270,7 @@ test('a skip runs neither Java, Gradle nor its setup, and only a push looks for 
 test('a failure stops the job before the marker, because no step hides it or runs after it', () => {
   for (const holder of [gradle, ...steps]) {
     assert.equal(holder['continue-on-error'], undefined);
-    if (holder !== gradle && holder.if !== 'cancelled()') {
+    if (holder !== gradle) {
       assert.doesNotMatch(String(holder.if), /\b(always|failure|cancelled)\(/);
     }
   }
@@ -431,9 +432,10 @@ test('the default caller still runs Gradle on ubuntu-latest under the same check
   assert.equal(gradle.needs, 'pick-runner');
   const gradleIf = String(gradle.if).replace(/^\$\{\{\s*|\s*\}\}$/g, '');
   assert.equal(evaluate(gradleIf, skipped), true);
+  assert.equal(evaluate(gradleIf, { ...skipped, cancelled: true }), false);
   for (const result of ['failure', 'cancelled'] as const) {
     const context = { ...skipped, needs: { 'pick-runner': { result, outputs: {} } } };
-    assert.equal(evaluate(gradleIf, context), result === 'failure');
+    assert.equal(evaluate(gradleIf, context), true);
   }
   const fixture = readYaml('../../.github/workflows/gradle-ci-test.yml').jobs.fixture;
   assert.equal(fixture.with['self-hosted'], undefined);

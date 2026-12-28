@@ -45,6 +45,7 @@ jobs:
       !(github.event_name == 'pull_request' && github.event.action == 'edited')
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    continue-on-error: true
     permissions:
       contents: read
     concurrency:
@@ -83,8 +84,8 @@ jobs:
   gradle:
     name: *check-name
     needs: pick-runner
-    # always(): a skipped required check counts as passed. A cancelled pick from a newer run must not enter this group.
-    if: ${{ always() && (needs.pick-runner.result != 'cancelled' || cancelled()) }}
+    # !cancelled() still runs after a failed pick, and stops when the run is cancelled.
+    if: ${{ !cancelled() }}
     runs-on: ${{ needs.pick-runner.outputs.label || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -94,12 +95,18 @@ jobs:
       group: >-
         gradle-ci-${{ github.workflow }}-${{ inputs.check-name }}-${{
         github.event.pull_request.number || github.ref }}${{
-        github.event_name == 'pull_request' && github.event.action == 'edited' && '-edited' || '' }}
+        github.event_name == 'pull_request' && github.event.action == 'edited' && '-edited' || '' }}${{
+        needs.pick-runner.result == 'cancelled' && '-cancelled' || '' }}
       cancel-in-progress: true
     steps:
-      - name: Fail a cancelled run
-        if: cancelled()
+      - name: Fail if the pick was cancelled
+        if: needs.pick-runner.result == 'cancelled'
         run: exit 1
+      - name: Warn if the pick left no label
+        if: inputs.self-hosted && needs.pick-runner.outputs.label == ''
+        run: |
+          echo "::warning title=Hosted runner::Hosted: pick-runner left no label."
+          echo "Hosted: pick-runner left no label." >> "$GITHUB_STEP_SUMMARY"
       # On pull_request this is the merge commit, so HEAD^1 is the base and HEAD^1..HEAD the whole pull request.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

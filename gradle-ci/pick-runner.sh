@@ -136,8 +136,13 @@ pick() {
     return
   fi
 
-  if [[ ${HEAD_REPOSITORY:-$GITHUB_REPOSITORY} != "$GITHUB_REPOSITORY" ]]; then
+  if [[ -z ${HEAD_REPOSITORY:-} || $HEAD_REPOSITORY != "$GITHUB_REPOSITORY" ]]; then
     hosted "Hosted: a fork pull request never uses a self-hosted runner." warn
+    return
+  fi
+
+  if [[ -z ${RUNNER_STATUS_TOKEN:-} ]] || ! GH_TOKEN=$RUNNER_STATUS_TOKEN gh api "repos/${GITHUB_REPOSITORY}/actions/runners" >/dev/null; then
+    hosted "Hosted: RUNNER_STATUS_TOKEN is missing or cannot list runners." warn
     return
   fi
 

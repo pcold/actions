@@ -171,8 +171,9 @@ test('a fork pull request goes hosted even when a runner is online', (context) =
 });
 
 test('HEAD_REPOSITORY is unknown when a fork was deleted, and the repository on a push', () => {
-  const expression =
-    "github.event.pull_request && (github.event.pull_request.head.repo.full_name || 'unknown') || github.repository";
+  const workflow = readYaml('../../.github/workflows/gradle-ci.yml');
+  const pick = workflow.jobs['pick-runner'].steps.find((step: any) => step.id === 'pick');
+  const expression = String(pick.env.HEAD_REPOSITORY).replace(/\$\{\{\s*|\s*\}\}/g, '').replaceAll(/\s+/g, ' ').trim();
   const render = (github: any): string => {
     const at = (path: string): unknown => path.split('.').reduce((value: any, key) => value?.[key], { github }) ?? null;
     const script = expression.replaceAll(/\bgithub(\.[\w-]+)+/g, (path) => `at('${path}')`);
@@ -217,6 +218,12 @@ test('an online runner on the first of two pages still counts', (context) => {
   });
   assert.equal(status, 0, stdout + stderr);
   assert.match(readFileSync(output, 'utf8'), /^label=self-hosted$/m);
+});
+
+test('an unset HEAD_REPOSITORY goes hosted', (context) => {
+  const result = runPick(context, { selfHosted: 'true', online: true, head: '' });
+  assert.equal(result.status, 0, result.log);
+  assert.equal(result.label, 'ubuntu-latest');
 });
 
 test('a public repository goes hosted no matter what', (context) => {
@@ -326,4 +333,117 @@ test('keepalive starts only spot instances and skips a public repository', (cont
   });
   assert.equal(skipped.status, 0, skipped.stdout + skipped.stderr);
   assert.match(skipped.stdout, /public repository/);
+});
+
+function runKeep(
+  context: TestContext,
+  {
+    instances = 'runner-a',
+    describe,
+    online = true,
+  }: { instances?: string; describe: string; online?: boolean },
+) {
+  const directory = temporaryDirectory(context);
+  const bin = join(directory, 'bin');
+  mkdirSync(bin);
+  writeMock(
+    bin,
+    'gh',
+    `
+      if [[ $* == *'/actions/runners'* ]]; then
+        printf '%s\\n' ${JSON.stringify(runnersJson(true, 'runner-a'))} | jq --argjson online ${online} '.runners[0].status = (if $online then "online" else "offline" end)'
+        exit 0
+      fi
+      printf '%s\\n' '{"visibility":"private"}'
+    `,
+  );
+  writeMock(bin, 'gcloud', describe);
+  const started = join(directory, 'gcloud.log');
+  const result = spawnSync('bash', [KEEP], {
+    cwd: directory,
+    env: {
+      PATH: `${bin}${delimiter}${process.env.PATH}`,
+      GITHUB_REPOSITORY: 'owner/repo',
+      RUNNER_STATUS_TOKEN: 'token',
+      CLOUD_CREDENTIALS: '{"type":"service_account"}',
+      RUNNER_INSTANCES: instances,
+      CLOUD_PROJECT: 'example-project',
+      CLOUD_ZONE: 'example-zone',
+      SELF_HOSTED_LABEL: 'self-hosted',
+      REPO_VISIBILITY: 'private',
+      WAIT_SECONDS: '0',
+      WAIT_SLEEP: '0',
+    },
+    encoding: 'utf8',
+  });
+  let gcloud = '';
+  try {
+    gcloud = readFileSync(started, 'utf8');
+  } catch {
+    gcloud = '';
+  }
+  return { ...result, log: result.stdout + result.stderr, gcloud };
+}
+
+test('keepalive starts a stopped spot instance and leaves a running one alone', (context) => {
+  const stopped = runKeep(context, {
+    describe: `
+      printf '%s\\n' "$*" >> gcloud.log
+      if [[ $* == *'--format=json'* ]]; then
+        printf '%s\\n' '{"status":"TERMINATED","scheduling":{"provisioningModel":"SPOT","preemptible":false}}'
+        exit 0
+      fi
+      exit 0
+    `,
+  });
+  assert.equal(stopped.status, 0, stopped.log);
+  assert.match(stopped.gcloud, /instances start runner-a/);
+
+  const running = runKeep(context, {
+    describe: `
+      printf '%s\\n' "$*" >> gcloud.log
+      if [[ $* == *'--format=json'* ]]; then
+        printf '%s\\n' '{"status":"RUNNING","scheduling":{"provisioningModel":"SPOT","preemptible":false}}'
+        exit 0
+      fi
+      exit 0
+    `,
+  });
+  assert.equal(running.status, 0, running.log);
+  assert.doesNotMatch(running.gcloud, /instances start/);
+});
+
+test('keepalive fails when the named runner stays offline', (context) => {
+  const result = runKeep(context, {
+    online: false,
+    describe: `
+      printf '%s\\n' "$*" >> gcloud.log
+      if [[ $* == *'--format=json'* ]]; then
+        printf '%s\\n' '{"status":"TERMINATED","scheduling":{"provisioningModel":"SPOT","preemptible":false}}'
+        exit 0
+      fi
+      exit 0
+    `,
+  });
+  assert.notEqual(result.status, 0, result.log);
+});
+
+test('keepalive continues after a describe failure', (context) => {
+  const result = runKeep(context, {
+    instances: 'runner-missing\nrunner-a',
+    describe: `
+      printf '%s\\n' "$*" >> gcloud.log
+      if [[ $* == *runner-missing* ]]; then
+        echo missing >&2
+        exit 1
+      fi
+      if [[ $* == *'--format=json'* ]]; then
+        printf '%s\\n' '{"status":"TERMINATED","scheduling":{"provisioningModel":"SPOT","preemptible":false}}'
+        exit 0
+      fi
+      exit 0
+    `,
+  });
+  assert.notEqual(result.status, 0, result.log);
+  assert.match(result.gcloud, /instances start runner-a/);
 });
