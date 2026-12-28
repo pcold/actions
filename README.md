@@ -350,7 +350,7 @@ Follow these rules when you change the triggers:
 | --- | --- |
 | `pull_request` | if the whole pull request changes a file outside `docs-paths`, even if the last push changed only documentation |
 | `pull_request` with the action `edited` | never |
-| `push` | unless it adds one commit that changes only `docs-paths` to a commit that passed |
+| `push` | unless it adds one commit, such as a merge or a squash, that changes only `docs-paths` to a commit that passed |
 | `pull_request_target` | never, because the workflow fails |
 | any other event, such as `merge_group` or `release`, whatever its action | always |
 
@@ -358,7 +358,7 @@ Gradle also runs if git cannot compare the commits. The job log gives the reason
 
 A push needs proof that the commit before it passed, because a new push cancels the run in progress on the same branch. After each push that passes, the workflow saves a small cache entry for that commit. If the entry is missing, Gradle runs.
 
-`docs-paths` holds one glob on each line. A glob matches the whole path from the repository root and ignores case. `*` stops at a `/`, and `**` does not. A value that you set replaces the default. Add a path only if no Gradle task reads it. For example, leave out a Markdown file that a test loads or that the build packages.
+`docs-paths` holds one glob on each line. A glob matches the whole path from the repository root and ignores case. `*` stops at a `/`, and `**` does not. A line without a wildcard matches one file, so write `guide/**` for everything in a directory. A value that you set replaces the default. Add a path only if no Gradle task reads it. For example, leave out a Markdown file that a test loads or that the build packages.
 
 ### Check names
 
