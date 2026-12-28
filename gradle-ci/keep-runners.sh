@@ -6,6 +6,10 @@ set -euo pipefail
 source "$(dirname "$0")/pick-runner.sh"
 
 repo_visibility=$(visibility) || repo_visibility=''
+if [[ -z $repo_visibility ]]; then
+  echo "::error::The repository visibility could not be read."
+  exit 1
+fi
 if [[ $repo_visibility != private && $repo_visibility != internal ]]; then
   echo "Skipping keepalive: a public repository never uses a self-hosted runner."
   exit 0

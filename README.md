@@ -450,7 +450,7 @@ jobs:
       CLOUD_CREDENTIALS: ${{ secrets.CLOUD_CREDENTIALS }}
 ```
 
-The workflow starts each stopped instance only if it is spot, then waits until a runner named like that instance is online. A public repository skips the start. These workflows never stop an instance.
+The workflow starts each stopped instance only if it is spot, then waits until a runner named like that instance is online. `self-hosted-label` is optional and defaults to `self-hosted`. It must match the label used for `gradle-ci.yml`. A public repository skips the start. These workflows never stop an instance.
 
 ### Workflow output
 

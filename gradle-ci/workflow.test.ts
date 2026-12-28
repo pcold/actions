@@ -270,7 +270,7 @@ test('a skip runs neither Java, Gradle nor its setup, and only a push looks for 
 test('a failure stops the job before the marker, because no step hides it or runs after it', () => {
   for (const holder of [gradle, ...steps]) {
     assert.equal(holder['continue-on-error'], undefined);
-    if (holder !== gradle) {
+    if (holder !== gradle && holder !== steps[0]) {
       assert.doesNotMatch(String(holder.if), /\b(always|failure|cancelled)\(/);
     }
   }
@@ -433,6 +433,10 @@ test('the default caller still runs Gradle on ubuntu-latest under the same check
   const gradleIf = String(gradle.if).replace(/^\$\{\{\s*|\s*\}\}$/g, '');
   assert.equal(evaluate(gradleIf, skipped), true);
   assert.equal(evaluate(gradleIf, { ...skipped, cancelled: true }), false);
+  assert.equal(
+    evaluate(gradleIf, { ...skipped, cancelled: true, needs: { 'pick-runner': { result: 'cancelled', outputs: {} } } }),
+    true,
+  );
   for (const result of ['failure', 'cancelled'] as const) {
     const context = { ...skipped, needs: { 'pick-runner': { result, outputs: {} } } };
     assert.equal(evaluate(gradleIf, context), true);
@@ -446,7 +450,7 @@ test('the default caller still runs Gradle on ubuntu-latest under the same check
   assert.equal(groupOf('success'), groupOf('skipped'));
   assert.notEqual(groupOf('cancelled'), groupOf('skipped'));
   const failStep = steps[0];
-  assert.equal(failStep.if, "needs.pick-runner.result == 'cancelled'");
+  assert.equal(failStep.if, "always() && needs.pick-runner.result == 'cancelled'");
   assert.equal(evaluate(failStep.if, skipped), false);
   assert.equal(evaluate(failStep.if, { ...skipped, needs: { 'pick-runner': { result: 'cancelled', outputs: {} } } }), true);
 });

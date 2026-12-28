@@ -86,7 +86,7 @@ jobs:
     name: *check-name
     needs: pick-runner
     # !cancelled() still runs after a failed pick, and stops when the run is cancelled.
-    if: ${{ !cancelled() }}
+    if: ${{ !cancelled() || needs.pick-runner.result == 'cancelled' }}
     runs-on: ${{ needs.pick-runner.outputs.label || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -101,7 +101,7 @@ jobs:
       cancel-in-progress: true
     steps:
       - name: Fail if the pick was cancelled
-        if: needs.pick-runner.result == 'cancelled'
+        if: always() && needs.pick-runner.result == 'cancelled'
         run: exit 1
       - name: Warn if the pick left no label
         if: inputs.self-hosted && needs.pick-runner.result != 'skipped' && needs.pick-runner.outputs.label == ''

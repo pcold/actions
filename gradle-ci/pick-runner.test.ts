@@ -58,7 +58,7 @@ function runPick(context: TestContext, pick: Pick = {}) {
     'gh',
     `
       if [[ $* == *'/actions/runners'* ]]; then
-        if [[ -s ${JSON.stringify(started)} || ${pick.online === true ? 'true' : 'false'} == true ]]; then
+        if [[ ${pick.startOnline === false ? 'false' : 'true'} == true && -s ${JSON.stringify(started)} || ${pick.online === true ? 'true' : 'false'} == true ]]; then
           printf '%s\\n' ${JSON.stringify(runnersJson(true))}
         else
           printf '%s\\n' ${JSON.stringify(runnersJson(false))}
@@ -266,6 +266,15 @@ test('a public repository goes hosted no matter what', (context) => {
     assert.match(result.reason ?? '', /public repository/);
     assert.equal(result.gcloud, '');
   }
+});
+
+test('a started spot instance whose runner stays offline falls back to hosted', (context) => {
+  const result = runPick(context, { selfHosted: 'true', online: false, mayStart: 'true', spot: true, startOnline: false });
+  assert.equal(result.status, 0, result.log);
+  assert.equal(result.label, 'ubuntu-latest');
+  assert.match(result.gcloud, /instances start runner-a/);
+  assert.match(result.log, /::warning title=Hosted runner::/);
+  assert.match(result.summary, /no spot runner came online/);
 });
 
 test('a start path never starts a non-spot instance', (context) => {

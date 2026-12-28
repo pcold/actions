@@ -131,6 +131,10 @@ pick() {
 
   local repo_visibility
   repo_visibility=$(visibility) || repo_visibility=''
+  if [[ -z $repo_visibility ]]; then
+    hosted "Hosted: the repository visibility could not be read." warn
+    return
+  fi
   if [[ $repo_visibility != private && $repo_visibility != internal ]]; then
     hosted "Hosted: a public repository never uses a self-hosted runner." warn
     return
