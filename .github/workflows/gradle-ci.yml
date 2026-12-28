@@ -1,0 +1,140 @@
+name: Gradle CI
+
+on:
+  workflow_call:
+    inputs:
+      java-version: { type: string, required: true }
+      task: { type: string, default: check }
+      draft-task: { type: string, default: '' }
+      check-name: { type: string, default: gradle check }
+      docs-paths:
+        type: string
+        default: |
+          *.md
+          **/README.md
+          docs/**/*.md
+          LICENSE
+      working-directory: { type: string, default: . }
+      cache-provider: { type: string, default: enhanced }
+      timeout-minutes: { type: number, default: 30 }
+    outputs:
+      check-name:
+        # An edited run has the head of an earlier run, and a draft task tests less. Under the required name, either
+        # could turn a red head green.
+        value: &check-name >-
+          ${{ inputs.check-name }}${{
+          github.event_name == 'pull_request' && github.event.action == 'edited' && ' (edited)' ||
+          inputs.draft-task != '' && github.event.pull_request.draft && ' (draft)' || '' }}
+
+permissions: {}
+
+jobs:
+  gradle:
+    name: *check-name
+    runs-on: ubuntu-latest
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    concurrency:
+      # github.workflow is the caller's name. Without the prefix, a caller with a group of its own could cancel itself.
+      group: >-
+        gradle-ci-${{ github.workflow }}-${{ inputs.check-name }}-${{
+        github.event.pull_request.number || github.ref }}${{
+        github.event_name == 'pull_request' && github.event.action == 'edited' && '-edited' || '' }}
+      cancel-in-progress: true
+    steps:
+      # On pull_request this is the merge commit, so HEAD^1 is the base and HEAD^1..HEAD the whole pull request.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      # A docs push cancels the run of the code push before it, so a skip needs proof that the previous commit passed.
+      - name: Name the marker of a passed commit
+        id: marker
+        if: github.event_name == 'push'
+        env:
+          WORKFLOW: ${{ github.workflow }}
+          INPUTS: ${{ toJSON(inputs) }}
+        # Hashed, because a cache key has a length limit and cannot hold a comma.
+        run: |
+          hash=$(printf '%s\n' "$WORKFLOW" "$INPUTS" | sha256sum | cut -d ' ' -f 1)
+          echo "prefix=gradle-ci-passed-$hash" >> "$GITHUB_OUTPUT"
+      - name: Look for the marker of the previous commit
+        id: previous
+        if: github.event_name == 'push'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gradle-ci-passed
+          key: ${{ steps.marker.outputs.prefix }}-${{ github.event.before }}
+          lookup-only: true
+      - name: Decide whether to run Gradle
+        id: decide
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_ACTION: ${{ github.event.action }}
+          BEFORE: ${{ github.event.before }}
+          BEFORE_PASSED: ${{ steps.previous.outputs.cache-hit }}
+          DOCS_PATHS: ${{ inputs.docs-paths }}
+        run: |
+          decide() {
+            echo "run=$1" >> "$GITHUB_OUTPUT"
+            echo "$2"
+            exit 0
+          }
+          case $EVENT_NAME:$EVENT_ACTION in
+            pull_request_target:*)
+              echo "::error::Call this workflow on pull_request. On pull_request_target it would test the base branch."
+              exit 1
+              ;;
+            pull_request:edited) decide false "Skipping Gradle: an edit changes no code." ;;
+            pull_request:*) ;;
+            push:*)
+              if [[ $BEFORE_PASSED != true || $(git rev-parse --verify --quiet HEAD^1) != "$BEFORE" ]]; then
+                decide true "Running Gradle: this push is not one commit on top of a commit that passed."
+              fi
+              ;;
+            *) decide true "Running Gradle: the event is $EVENT_NAME." ;;
+          esac
+          paths=(':(top)')
+          while read -r path; do
+            if [[ ! $path ]]; then continue; fi
+            # Git also matches a path without a wildcard as a directory: LICENSE would hide license/App.java. The
+            # backslash makes it a pattern, which has to match the whole path, but git ignores no case after one.
+            if [[ $path != *['*?[\']* ]]; then path="\\${path,,}"; fi
+            paths+=(":(top,exclude,glob,icase)$path")
+          done <<< "$DOCS_PATHS"
+          if git diff --quiet --no-ext-diff --no-textconv --ignore-submodules=none HEAD^1 HEAD -- "${paths[@]}"; then
+            decide false "Skipping Gradle: nothing changed outside docs-paths."
+          fi
+          decide true "Running Gradle: something changed outside docs-paths, or git could not compare the commits."
+      - if: steps.decide.outputs.run == 'true'
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: ${{ inputs.java-version }}
+      - if: steps.decide.outputs.run == 'true'
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-provider: ${{ inputs.cache-provider }}
+      - name: Run Gradle
+        if: steps.decide.outputs.run == 'true'
+        working-directory: ${{ inputs.working-directory }}
+        env:
+          TASKS: ${{ inputs.draft-task != '' && github.event.pull_request.draft && inputs.draft-task || inputs.task }}
+        run: |
+          read -ra tasks <<< "${TASKS//$'\n'/ }"
+          # Without a task, Gradle prints its help and passes.
+          if [[ ${#tasks[@]} == 0 ]]; then
+            echo "::error::The task is empty."
+            exit 1
+          fi
+          ./gradlew --build-cache "${tasks[@]}"
+      # Also after a skip, so that the next docs push can skip too.
+      - name: Mark this commit as passed
+        if: github.event_name == 'push'
+        run: touch "$RUNNER_TEMP/gradle-ci-passed"
+      - if: github.event_name == 'push'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gradle-ci-passed
+          key: ${{ steps.marker.outputs.prefix }}-${{ github.sha }}

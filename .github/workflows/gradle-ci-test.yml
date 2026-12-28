@@ -1,0 +1,60 @@
+name: Gradle CI test
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review, edited]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  gradle-ci:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        # The tests read YAML with this folder's fixtures and packages.
+        working-directory: claude-review
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '22.18'
+      - run: npm install --legacy-peer-deps --no-package-lock --no-save --ignore-scripts typescript@6.0.3 @types/node@26.6.6 yaml@2.9.1
+      - run: node --test ../gradle-ci/workflow.test.ts
+      - name: Type-check
+        run: npx tsc --noEmit --strict --module nodenext --skipLibCheck --types node --allowImportingTsExtensions ../gradle-ci/*.ts
+
+  fixture:
+    uses: ./.github/workflows/gradle-ci.yml
+    with:
+      java-version: '21'
+      check-name: fixture check
+      working-directory: gradle-ci/fixture
+
+  fixture-check:
+    name: ${{ needs.fixture.outputs.check-name }}
+    needs: fixture
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          RESULT: ${{ needs.fixture.result }}
+        run: test "$RESULT" = success
+
+  docs-only:
+    # A push also needs the previous commit's marker. Without it, Gradle rightly runs.
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/gradle-ci.yml
+    with:
+      java-version: '21'
+      task: a-task-that-does-not-exist
+      check-name: docs-only check
+      docs-paths: '**'
+      working-directory: gradle-ci/fixture
