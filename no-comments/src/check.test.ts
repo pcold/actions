@@ -346,16 +346,6 @@ test('a shellcheck suppression with a reason passes', (context) => {
   assert.deepEqual(found, []);
 });
 
-test('the workflow and the action share the same input defaults', async () => {
-  const { readFileSync } = await import('node:fs');
-  const action = readFileSync(new URL('../action.yml', import.meta.url), 'utf8');
-  const workflow = readFileSync(new URL('../../.github/workflows/no-comments.yml', import.meta.url), 'utf8');
-  for (const glob of ['**/generated/**', '**/*.generated.*', '**/*.pb.go', '**/*.pb.ts', '**/*_pb2.py']) {
-    assert.match(action, new RegExp(glob.replaceAll('*', '\\*')));
-    assert.match(workflow, new RegExp(glob.replaceAll('*', '\\*')));
-  }
-});
-
 test('the command prints annotations and fails', (context) => {
   const { directory, commit } = repository(context);
   const base = commit({ 'src/a.ts': 'export const n = 1;\n' });

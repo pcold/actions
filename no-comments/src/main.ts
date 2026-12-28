@@ -2,9 +2,7 @@ import { annotation, checkRepository, linesOf } from './check.ts';
 
 function required(name: string): string {
   const value = process.env[name]?.trim() ?? '';
-  if (!value) {
-    throw new Error(`${name} is empty`);
-  }
+  if (!value) throw new Error(`${name} is empty`);
   return value;
 }
 

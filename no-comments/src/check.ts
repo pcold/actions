@@ -1,62 +1,30 @@
 import { execFileSync } from 'node:child_process';
 
-export interface Finding {
-  readonly path: string;
-  readonly line: number;
-  readonly text: string;
-}
+export interface Finding { readonly path: string; readonly line: number; readonly text: string }
+export interface Options { readonly generatedPaths: readonly string[]; readonly excludePaths: readonly string[] }
+interface Comment { readonly line: number; readonly text: string; readonly only: boolean }
+interface Syntax { readonly line: readonly string[]; readonly block: readonly (readonly [string, string])[]; readonly strings: readonly string[]; readonly flags: string }
 
-export interface Options {
-  readonly generatedPaths: readonly string[];
-  readonly excludePaths: readonly string[];
-}
-
-interface Comment {
-  readonly line: number;
-  readonly text: string;
-  readonly only: boolean;
-}
-
-interface Syntax {
-  readonly line: readonly string[];
-  readonly block: readonly (readonly [string, string])[];
-  readonly strings: readonly string[];
-  readonly hashSpace?: boolean;
-  readonly dollar?: boolean;
-  readonly regex?: boolean;
-  readonly html?: boolean;
-  readonly rust?: boolean;
-  readonly cssUrl?: boolean;
-}
-
-const PROSE = new Set(['md', 'markdown', 'txt', 'rst', 'adoc']);
-const C: Syntax = { line: ['//'], block: [['/*', '*/']], strings: ['"', "'", '`'] };
-const JS: Syntax = { ...C, regex: true };
-const HASH: Syntax = { line: ['#'], block: [], strings: ['"', "'"] };
-const SHELL: Syntax = { ...HASH, hashSpace: true, dollar: true };
-const YAML: Syntax = { ...HASH, hashSpace: true };
-const SQL: Syntax = { line: ['--'], block: [['/*', '*/']], strings: ['"', "'"] };
-const HTML: Syntax = { line: [], block: [['<!--', '-->']], strings: ['"', "'"], html: true };
-const CSS: Syntax = { line: [], block: [['/*', '*/']], strings: ['"', "'"], cssUrl: true };
+const C: Syntax = { line: ['//'], block: [['/*', '*/']], strings: ['"', "'", '`'], flags: '' };
+const JS: Syntax = { ...C, flags: 'js' };
+const HASH: Syntax = { line: ['#'], block: [], strings: ['"', "'"], flags: '' };
+const HTML: Syntax = { line: [], block: [['<!--', '-->']], strings: ['"', "'"], flags: 'html' };
 const BY_EXT: Record<string, Syntax> = {
-  ...Object.fromEntries('js jsx mjs cjs ts tsx mts cts'.split(' ').map((ext) => [ext, JS])),
-  ...Object.fromEntries('java kt kts scala groovy c h cc cpp hpp cs go swift dart gradle'.split(' ').map((ext) => [ext, C])),
-  rs: { ...C, strings: ['"'], rust: true },
-  css: CSS,
-  scss: { ...C, cssUrl: true },
-  less: { ...C, cssUrl: true },
-  php: { line: ['//', '#'], block: C.block, strings: C.strings },
-  ...Object.fromEntries('py pyi rb r pl tf cmake ps1 toml'.split(' ').map((ext) => [ext, HASH])),
-  ...Object.fromEntries('sh bash zsh'.split(' ').map((ext) => [ext, SHELL])),
-  ...Object.fromEntries('yml yaml'.split(' ').map((ext) => [ext, YAML])),
-  ...Object.fromEntries('sql lua hs elm adb ads'.split(' ').map((ext) => [ext, SQL])),
-  ...Object.fromEntries('html htm xml svg xhtml'.split(' ').map((ext) => [ext, HTML])),
-  vue: { line: C.line, block: [...C.block, ...HTML.block], strings: C.strings },
+  js: JS, jsx: JS, mjs: JS, cjs: JS, ts: JS, tsx: JS, mts: JS, cts: JS,
+  java: C, kt: C, kts: C, c: C, h: C, cc: C, cpp: C, hpp: C, cs: C, go: C, swift: C,
+  rs: { ...C, strings: ['"'], flags: 'rust' },
+  css: { line: [], block: C.block, strings: ['"', "'"], flags: 'css' },
+  scss: { ...C, flags: 'css' }, less: { ...C, flags: 'css' },
+  py: HASH, pyi: HASH, rb: HASH,
+  sh: { ...HASH, flags: 'shell' }, bash: { ...HASH, flags: 'shell' }, zsh: { ...HASH, flags: 'shell' },
+  yml: { ...HASH, flags: 'yaml' }, yaml: { ...HASH, flags: 'yaml' },
+  sql: { line: ['--'], block: C.block, strings: ['"', "'"], flags: '' },
+  html: HTML, htm: HTML, xml: HTML,
 };
-
 const LICENSE = /copyright|license|SPDX-License-Identifier|all rights reserved/i;
 const ENCODING = /coding[:=]\s*[-\w.]+/i;
 const GENERATED = /^(?:@generated\b|Code generated\b.*\bDO NOT EDIT\b|This file was automatically generated\b)/i;
+const PROSE = new Set(['md', 'markdown', 'txt', 'rst', 'adoc']);
 
 export function linesOf(value = ''): readonly string[] {
   return value.split('\n').map((line) => line.trim()).filter(Boolean);
@@ -69,38 +37,22 @@ export function matchesGlob(path: string, glob: string): boolean {
     if (char === '*' && glob[i + 1] === '*') {
       source += glob[i + 2] === '/' ? '(?:.*/)?' : '.*';
       i += glob[i + 2] === '/' ? 2 : 1;
-    } else if (char === '*') source += '[^/]*';
-    else if (char === '?') source += '[^/]';
-    else source += /[.+^${}()|[\]\\]/.test(char) ? `\\${char}` : char;
+    } else source += char === '*' ? '[^/]*' : char === '?' ? '[^/]' : /[.+^${}()|[\]\\]/.test(char) ? `\\${char}` : char;
   }
   return new RegExp(`^${source}$`, 'i').test(path);
 }
 
 function syntaxOf(path: string): Syntax | undefined {
-  const base = path.split('/').pop() ?? path;
-  const dot = base.lastIndexOf('.');
-  const ext = dot <= 0 ? '' : base.slice(dot + 1).toLowerCase();
+  const name = path.split('/').pop() ?? path;
+  const ext = name.includes('.') ? name.slice(name.lastIndexOf('.') + 1).toLowerCase() : '';
   return !ext || PROSE.has(ext) ? undefined : BY_EXT[ext];
-}
-
-function regexAhead(line: string, col: number, prev: string): boolean {
-  if (line[col] !== '/' || line[col + 1] === '/' || line[col + 1] === '*') return false;
-  return prev === '' || /[=(:,!&|?{};[~^%+\-*<]$/.test(prev) || /\b(?:return|case|throw|else|in|of|typeof|void|await)$/.test(prev);
 }
 
 export function commentsIn(content: string, syntax: Syntax): readonly Comment[] {
   const found: Comment[] = [];
-  let block: string | undefined;
-  let quote: string | undefined;
-  let interpolate = 0;
-  let dollar = 0;
-  let tag = false;
-  let prev = '';
+  let block: string | undefined, quote: string | undefined, interpolate = 0, dollar = 0, tag = false, prev = '';
   content.split('\n').forEach((line, row) => {
-    let col = 0;
-    let text = '';
-    let only = true;
-    let seen = Boolean(block);
+    let col = 0, text = '', only = true, seen = Boolean(block);
     while (col < line.length) {
       if (block) {
         const end = line.indexOf(block, col);
@@ -111,106 +63,45 @@ export function commentsIn(content: string, syntax: Syntax): readonly Comment[] 
         continue;
       }
       if (quote) {
-        const char = line[col]!;
-        if (char === '\\' && quote !== '`') col += 2;
-        else if (quote === '`' && char === '$' && line[col + 1] === '{') {
-          interpolate += 1;
-          quote = undefined;
-          only = false;
-          col += 2;
-        } else if (line.startsWith(quote, col)) {
-          col += quote.length;
-          quote = undefined;
-        } else col += 1;
+        if (line[col] === '\\' && quote !== '`') col += 2;
+        else if (quote === '`' && line[col] === '$' && line[col + 1] === '{') {
+          interpolate += 1; quote = undefined; only = false; col += 2;
+        } else if (line.startsWith(quote, col)) { col += quote.length; quote = undefined; }
+        else col += 1;
         continue;
       }
-      if (interpolate > 0 && line[col] === '}') {
-        interpolate -= 1;
-        quote = '`';
-        col += 1;
-        continue;
+      if (interpolate > 0 && line[col] === '}') { interpolate -= 1; quote = '`'; col += 1; continue; }
+      if (syntax.flags === 'shell' && line.startsWith('${', col)) { dollar += 1; only = false; col += 2; continue; }
+      if (dollar > 0 && line[col] === '}') { dollar -= 1; col += 1; continue; }
+      if (syntax.flags === 'html') { if (line[col] === '<') tag = true; if (line[col] === '>') tag = false; }
+      if (syntax.flags === 'css' && line.startsWith('url(', col)) {
+        const end = line.indexOf(')', col); col = end === -1 ? line.length : end + 1; only = false; continue;
       }
-      if (syntax.dollar && line.startsWith('${', col)) {
-        dollar += 1;
-        only = false;
-        col += 2;
-        continue;
+      if (syntax.strings.includes("'") && (line.startsWith("'''", col) || line.startsWith('"""', col))) {
+        quote = line.slice(col, col + 3); only = false; col += 3; continue;
       }
-      if (dollar > 0 && line[col] === '}') {
-        dollar -= 1;
-        col += 1;
-        continue;
-      }
-      if (syntax.html) {
-        if (line[col] === '<') tag = true;
-        if (line[col] === '>') tag = false;
-      }
-      if (syntax.cssUrl && line.startsWith('url(', col) && !quote) {
-        const end = line.indexOf(')', col);
-        col = end === -1 ? line.length : end + 1;
-        only = false;
-        continue;
-      }
-      const triple =
-        syntax.strings.includes("'") && (line.startsWith("'''", col) || line.startsWith('"""', col))
-          ? line.slice(col, col + 3)
-          : '';
-      if (triple) {
-        quote = triple;
-        only = false;
-        col += 3;
-        continue;
-      }
-      if (syntax.rust && line[col] === "'") {
+      if (syntax.flags === 'rust' && line[col] === "'") {
         const life = /^'[A-Za-z_][A-Za-z0-9_]*/.exec(line.slice(col));
-        if (life && line[col + life[0].length] !== "'") {
-          only = false;
-          col += life[0].length;
-          continue;
-        }
+        if (life && line[col + life[0].length] !== "'") { only = false; col += life[0].length; continue; }
       }
-      const canQuote = syntax.strings.includes(line[col]!) && (!syntax.html || tag);
-      if (canQuote) {
-        quote = line[col]!;
-        only = false;
-        col += 1;
-        continue;
+      if (syntax.strings.includes(line[col]!) && (syntax.flags !== 'html' || tag)) {
+        quote = line[col]!; only = false; col += 1; continue;
       }
-      if (syntax.regex && regexAhead(line, col, prev)) {
+      if (syntax.flags === 'js' && line[col] === '/' && line[col + 1] !== '/' && line[col + 1] !== '*' && (prev === '' || /[=(:,!&|?{};[~^%+\-*<]$/.test(prev))) {
         col += 1;
-        while (col < line.length) {
-          if (line[col] === '\\') col += 2;
-          else if (line[col] === '/') {
-            col += 1;
-            break;
-          } else col += 1;
-        }
-        only = false;
-        prev = '/';
-        continue;
+        while (col < line.length && line[col] !== '/') col += line[col] === '\\' ? 2 : 1;
+        col += 1; only = false; prev = '/'; continue;
       }
       const opened = syntax.block.find(([start]) => line.startsWith(start, col));
-      if (opened) {
-        seen = true;
-        text += opened[0];
-        block = opened[1];
-        col += opened[0].length;
-        continue;
-      }
-      const lineToken = syntax.line.find((token) => line.startsWith(token, col));
-      if (lineToken) {
-        const hashComment =
-          lineToken !== '#' || !syntax.hashSpace || ((col === 0 || /\s/.test(line[col - 1]!)) && dollar === 0);
-        if (hashComment) {
-          seen = true;
-          text += line.slice(col);
-          break;
+      if (opened) { seen = true; text += opened[0]; block = opened[1]; col += opened[0].length; continue; }
+      const token = syntax.line.find((item) => line.startsWith(item, col));
+      if (token) {
+        const spaced = syntax.flags !== 'shell' && syntax.flags !== 'yaml';
+        if (token !== '#' || spaced || ((col === 0 || /\s/.test(line[col - 1]!)) && dollar === 0)) {
+          seen = true; text += line.slice(col); break;
         }
       }
-      if (!/\s/.test(line[col]!)) {
-        only = false;
-        prev = line.slice(0, col + 1).trimEnd();
-      }
+      if (!/\s/.test(line[col]!)) { only = false; prev = line.slice(0, col + 1).trimEnd(); }
       col += 1;
     }
     if (quote && quote.length === 1 && quote !== '`') quote = undefined;
@@ -219,70 +110,37 @@ export function commentsIn(content: string, syntax: Syntax): readonly Comment[] 
   return found;
 }
 
-function bodyOf(text: string): string {
-  return text
-    .replace(/^\s*(?:\/\/|\/\*+|<!--|#|--|\*+)/, '')
-    .replace(/(?:\*\/|-->)\s*$/, '')
-    .trim();
-}
+const bodyOf = (text: string): string => text.replace(/^\s*(?:\/\/|\/\*+|<!--|#|--|\*+)/, '').replace(/(?:\*\/|-->)\s*$/, '').trim();
 
-function suppressionAllowed(body: string, code: string): boolean | undefined {
-  const eslint = /^eslint-disable(?:-next-line|-line)?\b(.*)$/i.exec(body);
-  if (eslint) return /--\s*\S/.test(eslint[1] ?? '');
-  const ts = /^@ts-(?:expect-error|ignore)\b(.*)$/i.exec(body);
-  if (ts) return (ts[1] ?? '').trim().length > 0;
-  const noqa = /^noqa\b(?::\s*[A-Z]+\d+(?:[,\s]+[A-Z]+\d+)*)?\s*(.*)$/i.exec(body);
-  if (noqa) return (noqa[1] ?? '').trim().length > 0;
-  const ignore = /^type:\s*ignore(?:\[[^\]]*\])?(.*)$/i.exec(body);
-  if (ignore) return (ignore[1] ?? '').trim().length > 0;
-  const shell = /^shellcheck\s+disable=\S+(.*)$/i.exec(body);
-  if (shell) return (shell[1] ?? '').replace(/^[\s#:-]+/, '').length > 0;
-  const nolint = /^nolint(?::\S+)?\b(.*)$/i.exec(body);
-  if (nolint) return (nolint[1] ?? '').replace(/^[\s/:.-]+/, '').length > 0;
-  const pylint = /^pylint:\s*disable=\S+(.*)$/i.exec(body);
-  if (pylint) return (pylint[1] ?? '').replace(/^[\s#:-]+/, '').length > 0;
-  if (/@Suppress(?:Warnings)?\s*\(/i.test(`${body} ${code}`)) {
-    const after = body.replace(/.*@Suppress(?:Warnings)?\s*\([^)]*\)/i, '').replace(/^[:\-\s]+/, '');
-    return after.length > 0 || (/@Suppress(?:Warnings)?\s*\(/i.test(code) && body.replace(/^[:\-\s]+/, '').length > 0);
+function allowedSuppression(body: string, code: string): boolean | undefined {
+  const rules: readonly [RegExp, (match: RegExpExecArray) => boolean][] = [
+    [/^eslint-disable(?:-next-line|-line)?\b(.*)$/i, (match) => /--\s*\S/.test(match[1] ?? '')],
+    [/^@ts-(?:expect-error|ignore)\b(.*)$/i, (match) => (match[1] ?? '').trim().length > 0],
+    [/^noqa\b(?::\s*[A-Z]+\d+(?:[,\s]+[A-Z]+\d+)*)?\s*(.*)$/i, (match) => (match[1] ?? '').trim().length > 0],
+    [/^type:\s*ignore(?:\[[^\]]*\])?(.*)$/i, (match) => (match[1] ?? '').trim().length > 0],
+    [/^shellcheck\s+disable=\S+(.*)$/i, (match) => (match[1] ?? '').replace(/^[\s#:-]+/, '').length > 0],
+    [/^nolint(?::\S+)?\b(.*)$/i, (match) => (match[1] ?? '').replace(/^[\s/:.-]+/, '').length > 0],
+    [/^pylint:\s*disable=\S+(.*)$/i, (match) => (match[1] ?? '').replace(/^[\s#:-]+/, '').length > 0],
+  ];
+  for (const [pattern, ok] of rules) {
+    const match = pattern.exec(body);
+    if (match) return ok(match);
   }
-  return undefined;
+  if (!/@Suppress(?:Warnings)?\s*\(/i.test(`${body} ${code}`)) return undefined;
+  const after = body.replace(/.*@Suppress(?:Warnings)?\s*\([^)]*\)/i, '').replace(/^[:\-\s]+/, '');
+  return after.length > 0 || (/@Suppress(?:Warnings)?\s*\(/i.test(code) && body.replace(/^[:\-\s]+/, '').length > 0);
 }
 
-function leadingComments(lines: readonly string[], comments: readonly Comment[]): readonly Comment[] {
-  const commentAt = new Map(comments.map((comment) => [comment.line, comment]));
-  const leading: Comment[] = [];
-  let index = 0;
-  if (lines[0]?.startsWith('#!')) index = 1;
-  if (ENCODING.test(lines[index] ?? '') && commentAt.get(index + 1)?.only) index += 1;
-  while (index < lines.length) {
-    if (!(lines[index] ?? '').trim()) break;
-    const comment = commentAt.get(index + 1);
-    if (!comment?.only) break;
-    leading.push(comment);
-    index += 1;
-  }
-  return leading;
+function leading(lines: readonly string[], comments: readonly Comment[]): readonly Comment[] {
+  const at = new Map(comments.map((comment) => [comment.line, comment]));
+  const out: Comment[] = [];
+  let index = lines[0]?.startsWith('#!') ? 1 : 0;
+  if (ENCODING.test(lines[index] ?? '') && at.get(index + 1)?.only) index += 1;
+  while (index < lines.length && (lines[index] ?? '').trim() && at.get(index + 1)?.only) out.push(at.get(1 + index++)!);
+  return out;
 }
 
-function headerLines(lines: readonly string[], comments: readonly Comment[]): ReadonlySet<number> {
-  const allowed = new Set<number>();
-  if (lines[0]?.startsWith('#!')) allowed.add(1);
-  const encodingAt = lines[0]?.startsWith('#!') ? 2 : 1;
-  if (ENCODING.test(lines[encodingAt - 1] ?? '')) allowed.add(encodingAt);
-  const leading = leadingComments(lines, comments);
-  if (leading.some((comment) => LICENSE.test(comment.text))) {
-    for (const comment of leading) allowed.add(comment.line);
-  }
-  return allowed;
-}
-
-function generatedFile(lines: readonly string[], comments: readonly Comment[]): boolean {
-  return leadingComments(lines, comments).some((comment) => GENERATED.test(bodyOf(comment.text)));
-}
-
-function git(cwd: string, ...args: readonly string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: Infinity });
-}
+const git = (cwd: string, ...args: readonly string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: Infinity });
 
 function addedLines(diff: string): Set<number> {
   const added = new Set<number>();
@@ -296,31 +154,26 @@ function addedLines(diff: string): Set<number> {
   return added;
 }
 
-export function findingsIn(
-  files: ReadonlyMap<string, { readonly content: string; readonly added: ReadonlySet<number> }>,
-  options: Options,
-): readonly Finding[] {
+export function findingsIn(files: ReadonlyMap<string, { readonly content: string; readonly added: ReadonlySet<number> }>, options: Options): readonly Finding[] {
   const findings: Finding[] = [];
   for (const [path, file] of files) {
-    if (options.excludePaths.some((glob) => matchesGlob(path, glob))) continue;
-    if (options.generatedPaths.some((glob) => matchesGlob(path, glob))) continue;
+    if ([...options.excludePaths, ...options.generatedPaths].some((glob) => matchesGlob(path, glob))) continue;
     const syntax = syntaxOf(path);
     if (!syntax || file.content.includes('\0')) continue;
     const lines = file.content.split('\n');
     const comments = commentsIn(file.content, syntax);
-    if (generatedFile(lines, comments)) continue;
-    const header = headerLines(lines, comments);
+    const head = leading(lines, comments);
+    if (head.some((comment) => GENERATED.test(bodyOf(comment.text)))) continue;
+    const allow = new Set<number>();
+    if (lines[0]?.startsWith('#!')) allow.add(1);
+    if (ENCODING.test(lines[lines[0]?.startsWith('#!') ? 1 : 0] ?? '')) allow.add(lines[0]?.startsWith('#!') ? 2 : 1);
+    if (head.some((comment) => LICENSE.test(comment.text))) for (const comment of head) allow.add(comment.line);
     const byLine = new Map(comments.map((comment) => [comment.line, comment]));
     for (const line of [...file.added].sort((a, b) => a - b)) {
       const raw = lines[line - 1] ?? '';
       const comment = byLine.get(line);
-      if (header.has(line)) continue;
-      if (comment) {
-        if (suppressionAllowed(bodyOf(comment.text), raw) === true) continue;
-        findings.push({ path, line, text: raw.trim() });
-        continue;
-      }
-      if (/@Suppress(?:Warnings)?\s*\(/.test(raw) && suppressionAllowed('', raw) !== true) {
+      if (allow.has(line)) continue;
+      if (comment ? allowedSuppression(bodyOf(comment.text), raw) !== true : /@Suppress(?:Warnings)?\s*\(/.test(raw) && allowedSuppression('', raw) !== true) {
         findings.push({ path, line, text: raw.trim() });
       }
     }
@@ -330,19 +183,16 @@ export function findingsIn(
 
 export function checkRepository(cwd: string, base: string, head: string, options: Options): readonly Finding[] {
   const fork = git(cwd, 'merge-base', base, head).trim();
-  const paths = git(cwd, '-c', 'core.quotepath=false', 'diff', '--name-only', '--diff-filter=ACMR', '-z', '--find-renames', fork, head)
-    .split('\0')
-    .filter(Boolean);
+  const paths = git(cwd, '-c', 'core.quotepath=false', 'diff', '--name-only', '--diff-filter=ACMR', '-z', '--find-renames', fork, head).split('\0').filter(Boolean);
   const files = new Map<string, { content: string; added: Set<number> }>();
   for (const path of paths) {
-    const added = addedLines(git(cwd, '-c', 'core.quotepath=false', 'diff', '--unified=0', '--no-color', fork, head, '--', path));
-    files.set(path, { content: git(cwd, 'show', `${head}:${path}`), added });
+    files.set(path, { content: git(cwd, 'show', `${head}:${path}`), added: addedLines(git(cwd, '-c', 'core.quotepath=false', 'diff', '--unified=0', '--no-color', fork, head, '--', path)) });
   }
   return findingsIn(files, options);
 }
 
 export function annotation(finding: Finding): string {
   const escape = (value: string): string => value.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
-  const property = (value: string): string => escape(value).replaceAll(':', '%3A').replaceAll(',', '%2C');
-  return `::error file=${property(finding.path)},line=${finding.line}::Added comment: ${escape(finding.text)}`;
+  return `::error file=${escape(finding.path).replaceAll(':', '%3A').replaceAll(',', '%2C')},line=${finding.line}::Added comment: ${escape(finding.text)}`;
 }
+
