@@ -128,12 +128,14 @@ interface Trigger {
   readonly action: string;
   readonly author?: string;
   readonly label?: string;
+  readonly from?: string;
 }
 
 /** These operators mean the same in JavaScript, except that GitHub's `==` ignores case. */
-function evaluate(expression: string, { action, author = 'someone', label }: Trigger): unknown {
-  const event = { action, pull_request: { number: 7, user: { login: author } }, label: label && { name: label } };
-  return new Function('github', `return ${expression}`)({ event, run_id: 42 });
+function evaluate(expression: string, { action, author = 'someone', label, from = 'o/r' }: Trigger): unknown {
+  const pull = { number: 7, user: { login: author }, head: { repo: { full_name: from } } };
+  const event = { action, pull_request: pull, label: label && { name: label } };
+  return new Function('github', `return ${expression}`)({ event, repository: 'o/r', run_id: 42 });
 }
 
 const TRIGGERS: readonly (Trigger & { readonly reviewed: boolean })[] = [
@@ -174,8 +176,49 @@ test("the action runs from the workflow's own commit, checked out after the PR, 
   }
 });
 
-test('the workflow never names an API key', () => {
-  assert.doesNotMatch(readFileSync(join(GITHUB_DIRECTORY, 'workflows/claude-review.yml'), 'utf8'), /ANTHROPIC_API_KEY/);
+test('this repository reviews each pull request with its own code, and only on pull_request', () => {
+  const { on, permissions, jobs } = readYaml('../../.github/workflows/self-review.yml');
+  assert.deepEqual(Object.keys(on), ['pull_request']);
+  assert.deepEqual(permissions, {});
+  const called: Record<string, readonly [file: string, job: any]> = {
+    review: ['claude-review.yml', review],
+    'head-review': ['review-at-head.yml', gate],
+    'resolve-threads': ['resolve-stale-threads.yml', resolver],
+  };
+  assert.deepEqual(Object.keys(jobs), Object.keys(called));
+  for (const [id, [file, job]] of Object.entries(called)) {
+    assert.equal(jobs[id].uses, `./.github/workflows/${file}`);
+    assert.deepEqual(jobs[id].permissions, job.permissions, id);
+  }
+});
+
+test('a push here fails the head check of any pull request until its new head is reviewed', () => {
+  const { on, jobs } = readYaml('../../.github/workflows/self-review.yml');
+  assert.deepEqual(on.pull_request.types, ['opened', 'reopened', 'labeled', 'synchronize', 'edited']);
+  const { needs, if: condition, with: inputs } = jobs['head-review'];
+  assert.deepEqual([needs, condition, inputs], ['review', 'always()', { 'high-risk-changed-files': '1' }]);
+  assert.deepEqual([jobs['resolve-threads'].needs, jobs['resolve-threads'].if], ['review', undefined]);
+});
+
+test('this repository calls the review for its own branches, and for no label but re-review', () => {
+  const { if: condition } = readYaml('../../.github/workflows/self-review.yml').jobs.review;
+  const triggers: readonly (Trigger & { readonly called: boolean })[] = [
+    { action: 'opened', called: true },
+    { action: 'synchronize', called: true },
+    { action: 'labeled', label: 're-review', called: true },
+    { action: 'labeled', label: 'bug', called: false },
+    { action: 'opened', from: 'fork/r', called: false },
+    { action: 'labeled', label: 're-review', from: 'fork/r', called: false },
+  ];
+  for (const { called, ...trigger } of triggers) {
+    assert.equal(evaluate(condition, trigger), called, JSON.stringify(trigger));
+  }
+});
+
+test('neither review workflow names an API key', () => {
+  for (const file of ['claude-review.yml', 'self-review.yml']) {
+    assert.doesNotMatch(readFileSync(join(GITHUB_DIRECTORY, 'workflows', file), 'utf8'), /ANTHROPIC_API_KEY/);
+  }
 });
 
 test('every action is pinned to a commit, and the SDK to a version', () => {
