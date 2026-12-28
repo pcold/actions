@@ -10,7 +10,8 @@ jobs:
     name: Resolve stale threads
     runs-on: ubuntu-latest
     timeout-minutes: 5
-    # Resolving a thread takes contents: write, so this job never holds the agent, the pull request or an npm package.
+    # Resolving a thread takes contents: write, so this job never holds the agent, a caller's pull request or an npm
+    # package. Only self-review.yml runs it from a pull request's own code.
     permissions:
       contents: write
       pull-requests: write
