@@ -1,0 +1,27 @@
+name: No comments
+description: >-
+  Fails a pull request that adds a code comment. Needs Node 22.18 or later and the PR head checked out with fetch-depth 0.
+
+inputs:
+  generated-paths:
+    description: Globs of generated files on a line each, in any case. A match is not checked
+    default: |
+      **/generated/**
+      **/*.generated.*
+      **/*.pb.go
+      **/*.pb.ts
+      **/*_pb2.py
+  exclude-paths:
+    description: Globs of paths that are not checked, on a line each, in any case
+    default: ''
+
+runs:
+  using: composite
+  steps:
+    - run: node "$GITHUB_ACTION_PATH/src/main.ts"
+      shell: bash
+      env:
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        GENERATED_PATHS: ${{ inputs.generated-paths }}
+        EXCLUDE_PATHS: ${{ inputs.exclude-paths }}
