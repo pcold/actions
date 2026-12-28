@@ -351,7 +351,8 @@ Follow these rules when you change the triggers:
 | `pull_request` | if the whole pull request changes a file outside `docs-paths`, even if the last push changed only documentation |
 | `pull_request` with the action `edited` | never |
 | `push` | unless it adds one commit that changes only `docs-paths` to a commit that passed |
-| any other event, such as `merge_group` or `workflow_dispatch` | always |
+| `pull_request_target` | never, because the workflow fails |
+| any other event, such as `merge_group` or `release`, whatever its action | always |
 
 Gradle also runs if git cannot compare the commits. The job log gives the reason for each decision.
 
@@ -365,7 +366,7 @@ A push needs proof that the commit before it passed, because a new push cancels 
 | --- | --- |
 | the full `task`, or a skip because only documentation changed | `gradle check` |
 | a draft pull request, if you set `draft-task` | `gradle check (draft)` |
-| the action `edited` | `gradle check (edited)` |
+| `pull_request` with the action `edited` | `gradle check (edited)` |
 
 An edited run has the same head commit as the run before it. If it passed as `gradle check`, it would hide a failure on that commit. The suffix keeps the earlier result in place.
 

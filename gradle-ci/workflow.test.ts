@@ -202,6 +202,13 @@ for (const { name, commits, markerFound, run, before } of PUSHES) {
   });
 }
 
+/** Events with an action of their own, which may be the same word as an edit of a pull request. */
+const OTHER_EVENTS: readonly any[] = [
+  ...['merge_group', 'schedule', 'workflow_dispatch'].map((name) => ({ ...push(), event_name: name, event: {} })),
+  { ...push('', { ref: 'refs/tags/v1' }), event_name: 'release', event: { action: 'edited' } },
+  ...['submitted', 'edited'].map((action) => ({ ...pull(action), event_name: 'pull_request_review' })),
+];
+
 test('an edit skips Gradle even for code, and any other event runs it even for docs', (context) => {
   const [code, docs] = [CODE, DOCS].map((change) => {
     const repo = repository(context);
@@ -209,8 +216,8 @@ test('an edit skips Gradle even for code, and any other event runs it even for d
     return repo.directory;
   });
   assertDecision(decide(context, code ?? '', { github: pull('edited') }), false);
-  for (const name of ['merge_group', 'schedule', 'workflow_dispatch', 'pull_request_review']) {
-    assertDecision(decide(context, docs ?? '', { github: { event_name: name, event: {} } }), true);
+  for (const github of OTHER_EVENTS) {
+    assertDecision(decide(context, docs ?? '', { github }), true);
   }
 });
 
@@ -298,6 +305,9 @@ test('only a newer run for the same pull request or ref cancels a run, and an ed
     assert.equal(groupOf(same), group);
   }
   assert.equal(groupOf(push('1')), groupOf(push('2')));
+  for (const github of OTHER_EVENTS) {
+    assert.equal(groupOf(github), groupOf({ ...github, event: { ...github.event, action: 'other' } }));
+  }
   const groups = [
     group,
     groupOf(pull('synchronize', { number: 8 })),
@@ -320,6 +330,9 @@ const NAMES: readonly (readonly [name: string, github: any, inputs: Inputs, expe
   ['an edit', pull('edited'), {}, 'gradle check (edited)'],
   ['an edit of a draft with a draft task', pull('edited', { draft: true }), QUICK, 'gradle check (edited)'],
   ['a push with a draft task', push(), QUICK, 'gradle check'],
+  ...OTHER_EVENTS.map(
+    (github) => [`${github.event_name} ${github.event.action ?? ''}`.trim(), github, {}, 'gradle check'] as const,
+  ),
   ['another check name', DRAFT, { ...QUICK, 'check-name': 'unit tests' }, 'unit tests (draft)'],
 ];
 

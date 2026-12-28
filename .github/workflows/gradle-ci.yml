@@ -23,7 +23,7 @@ on:
         # could turn a red head green.
         value: &check-name >-
           ${{ inputs.check-name }}${{
-          github.event.action == 'edited' && ' (edited)' ||
+          github.event_name == 'pull_request' && github.event.action == 'edited' && ' (edited)' ||
           inputs.draft-task != '' && github.event.pull_request.draft && ' (draft)' || '' }}
 
 permissions: {}
@@ -39,7 +39,8 @@ jobs:
       # github.workflow is the caller's name. Without the prefix, a caller with a group of its own could cancel itself.
       group: >-
         gradle-ci-${{ github.workflow }}-${{ inputs.check-name }}-${{
-        github.event.pull_request.number || github.ref }}${{ github.event.action == 'edited' && '-edited' || '' }}
+        github.event.pull_request.number || github.ref }}${{
+        github.event_name == 'pull_request' && github.event.action == 'edited' && '-edited' || '' }}
       cancel-in-progress: true
     steps:
       # On pull_request this is the merge commit, so HEAD^1 is the base and HEAD^1..HEAD the whole pull request.
@@ -85,7 +86,7 @@ jobs:
               echo "::error::Call this workflow on pull_request. On pull_request_target it would test the base branch."
               exit 1
               ;;
-            *:edited) decide false "Skipping Gradle: an edit changes no code." ;;
+            pull_request:edited) decide false "Skipping Gradle: an edit changes no code." ;;
             pull_request:*) ;;
             push:*)
               if [[ $BEFORE_PASSED != true || $(git rev-parse --verify --quiet HEAD^1) != "$BEFORE" ]]; then
