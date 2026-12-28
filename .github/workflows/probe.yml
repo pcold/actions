@@ -1,0 +1,74 @@
+name: Probe (temporary)
+
+on:
+  pull_request:
+    types: [synchronize, labeled]
+
+permissions: {}
+
+jobs:
+  # An existing caller, with the permissions it grants today. The dummy token can bill nobody.
+  review:
+    permissions: { contents: read, pull-requests: write, id-token: write }
+    uses: ./.github/workflows/claude-review.yml
+    with: { contract: README.md, rule-files: '- README.md', timeout-minutes: '2', max-turns: '1' }
+    secrets: { CLAUDE_CODE_OAUTH_TOKEN: dummy-token }
+
+  head-review:
+    needs: review
+    if: always()
+    permissions: { contents: read, pull-requests: read }
+    uses: ./.github/workflows/review-at-head.yml
+
+  resolve-threads:
+    needs: review
+    permissions: { contents: write, pull-requests: write }
+    uses: ./.github/workflows/resolve-stale-threads.yml
+
+  without-always:
+    needs: review
+    permissions: { contents: read, pull-requests: read }
+    uses: ./.github/workflows/review-at-head.yml
+
+  low-risk:
+    if: github.event.action == 'synchronize'
+    permissions: { contents: read, pull-requests: read }
+    uses: ./.github/workflows/review-at-head.yml
+    with: { high-risk-paths: '', high-risk-changed-files: '0', high-risk-changed-lines: '0' }
+
+  # Stands in for a review that finished: findings at an earlier commit and at the head, then the record.
+  seed:
+    needs: head-review
+    if: always() && github.event.action == 'synchronize'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: { contents: read, pull-requests: write }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { ref: '${{ github.event.pull_request.head.sha }}', fetch-depth: 0, persist-credentials: false }
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: '24', package-manager-cache: false }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          post() { gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER/comments" -f commit_id="$1" -f path="$2" -F line=1 -f side=RIGHT -f body="**NIT** Probe." --jq .path; }
+          post "$(git rev-parse HEAD^)" claude-review/src/gate.ts
+          post "$(git rev-parse HEAD^)" claude-review/src/resolve.ts
+          post "$HEAD_SHA" claude-review/src/headReview.ts
+          export FORK=$(git merge-base "$BASE_SHA" "$HEAD_SHA")
+          node -e "import('./claude-review/src/review.ts').then((m) => m.upsertSummary(process.env.PR_NUMBER, 'Probe.', { head: process.env.HEAD_SHA, forkPoint: process.env.FORK, standingPaths: ['claude-review/src/resolve.ts'] }))"
+
+  gate-after:
+    needs: seed
+    if: always() && github.event.action == 'synchronize'
+    permissions: { contents: read, pull-requests: read }
+    uses: ./.github/workflows/review-at-head.yml
+
+  resolve-after:
+    needs: seed
+    if: always() && github.event.action == 'synchronize'
+    permissions: { contents: write, pull-requests: write }
+    uses: ./.github/workflows/resolve-stale-threads.yml
