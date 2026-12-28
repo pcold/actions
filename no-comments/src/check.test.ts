@@ -100,7 +100,7 @@ test('a suppression with no reason fails', (context) => {
   const found = findingsAfter(
     context,
     { 'src/a.ts': 'export const n = 1;\n' },
-    { 'src/a.ts': 'export const n = 1; // eslint-disable-next-line no-console\n' },
+    { 'src/a.ts': '// eslint-disable-next-line no-console\nexport const n = 1;\n' },
   );
   assert.equal(found.length, 1);
 });
@@ -115,7 +115,7 @@ test('a ts-expect-error with no reason fails', (context) => {
 });
 
 test('a noqa with no reason fails', (context) => {
-  const found = findingsAfter(context, { 'app.py': 'n = 1\n' }, { 'app.py': 'n = 1  # noqa: E501\n' });
+  const found = findingsAfter(context, { 'app.py': 'n = 1\n' }, { 'app.py': '# noqa: E501\nn = 1\n' });
   assert.equal(found.length, 1);
 });
 
@@ -136,7 +136,7 @@ test('a suppression with a reason passes', (context) => {
     { 'src/a.ts': 'export const n = 1;\n' },
     {
       'src/a.ts':
-        'export const n = 1; // eslint-disable-next-line no-console -- CLI output\n// @ts-expect-error stub is wrong\n',
+        '// eslint-disable-next-line no-console -- CLI output\n// @ts-expect-error stub is wrong\nexport const n = 1;\n',
     },
   );
   assert.deepEqual(found, []);
@@ -146,7 +146,7 @@ test('a Python suppression with a reason passes', (context) => {
   const found = findingsAfter(
     context,
     { 'app.py': 'n = 1\n' },
-    { 'app.py': 'n = 1  # noqa: E501 wrapped by the generator\nvalue = 1  # type: ignore[arg-type] stub is wrong\n' },
+    { 'app.py': '# noqa: E501 wrapped by the generator\nn = 1\n# type: ignore[arg-type] stub is wrong\nvalue = 1\n' },
   );
   assert.deepEqual(found, []);
 });
@@ -183,6 +183,15 @@ test('an unchanged comment passes', (context) => {
   assert.deepEqual(found, []);
 });
 
+test('a trailing comment is out of scope', (context) => {
+  const found = findingsAfter(
+    context,
+    { 'src/a.ts': 'export const n = 1;\n' },
+    { 'src/a.ts': 'export const n = 2; // keep\n' },
+  );
+  assert.deepEqual(found, []);
+});
+
 test('a URL or slashes inside a string literal pass', (context) => {
   const found = findingsAfter(
     context,
@@ -213,7 +222,7 @@ test('a txt file passes', (context) => {
 });
 
 test('a type ignore with no reason fails', (context) => {
-  const found = findingsAfter(context, { 'app.py': 'n = 1\n' }, { 'app.py': 'n = 1  # type: ignore[arg-type]\n' });
+  const found = findingsAfter(context, { 'app.py': 'n = 1\n' }, { 'app.py': '# type: ignore[arg-type]\nn = 1\n' });
   assert.equal(found.length, 1);
 });
 
@@ -271,16 +280,6 @@ test('a block suppression with no reason fails', (context) => {
   assert.equal(found.length, 1);
 });
 
-test('an HTML apostrophe does not hide a later comment', (context) => {
-  const found = findingsAfter(context, { 'page.html': '<p>Hi</p>\n' }, { 'page.html': "<p>Don't</p> <!-- hidden -->\n" });
-  assert.equal(found.length, 1);
-});
-
-test('a Rust lifetime does not hide a later comment', (context) => {
-  const found = findingsAfter(context, { 'lib.rs': 'fn f() {}\n' }, { 'lib.rs': "fn f<'a>(x: u8) {} // hidden\n" });
-  assert.equal(found.length, 1);
-});
-
 test('a CSS url with slashes passes', (context) => {
   const found = findingsAfter(
     context,
@@ -324,7 +323,7 @@ test('a generated phrase below the header does not exempt the file', (context) =
 });
 
 test('noqa with two codes and no reason fails', (context) => {
-  const found = findingsAfter(context, { 'app.py': 'n = 1\n' }, { 'app.py': 'n = 1  # noqa: E501, W291\n' });
+  const found = findingsAfter(context, { 'app.py': 'n = 1\n' }, { 'app.py': '# noqa: E501, W291\nn = 1\n' });
   assert.equal(found.length, 1);
 });
 
@@ -341,7 +340,94 @@ test('a shellcheck suppression with a reason passes', (context) => {
   const found = findingsAfter(
     context,
     { 'run.sh': 'echo hi\n' },
-    { 'run.sh': 'echo $x  # shellcheck disable=SC2086 # word splitting is wanted\n' },
+    { 'run.sh': '# shellcheck disable=SC2086 word splitting is wanted\necho $x\n' },
+  );
+  assert.deepEqual(found, []);
+});
+
+test('an added line that starts with plus plus keeps later line numbers', (context) => {
+  const found = findingsAfter(
+    context,
+    { 'src/a.ts': 'let i = 0;\n' },
+    { 'src/a.ts': 'let i = 0;\n++i;\n// hidden\n' },
+  );
+  assert.deepEqual(
+    found.map(({ line }) => line),
+    [3],
+  );
+});
+
+test('a rename of a file with comments passes', (context) => {
+  const { directory, git, commit } = repository(context);
+  const base = commit({ 'src/a.ts': '// keep\nexport const n = 1;\n' });
+  git('mv', 'src/a.ts', 'src/b.ts');
+  git('commit', '--quiet', '--message', 'Rename');
+  const head = git('rev-parse', 'HEAD');
+  assert.deepEqual(checkRepository(directory, base, head, defaults), []);
+});
+
+test('gitattributes cannot hide an added comment', (context) => {
+  const found = findingsAfter(
+    context,
+    { '.gitattributes': '*.ts -diff\n', 'src/a.ts': 'export const n = 1;\n' },
+    { 'src/a.ts': 'export const n = 1;\n// hidden\n' },
+  );
+  assert.equal(found[0]?.path, 'src/a.ts');
+});
+
+test('a submodule add does not crash the check', (context) => {
+  const { directory, git, commit } = repository(context);
+  const base = commit({ 'src/a.ts': 'export const n = 1;\n' });
+  const sub = mkdtempSync(join(tmpdir(), 'no-comments-sub-'));
+  context.after(() => rmSync(sub, { recursive: true, force: true }));
+  execFileSync('git', ['init', '--quiet', '--initial-branch', 'main'], { cwd: sub });
+  writeFileSync(join(sub, 'lib.ts'), 'export const n = 1;\n');
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'add', '--all'], { cwd: sub });
+  execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@example.com', '-c', 'commit.gpgsign=false', 'commit', '--quiet', '--message', 'Init'], { cwd: sub });
+  git('-c', 'protocol.file.allow=always', 'submodule', 'add', sub, 'vendor/lib');
+  git('commit', '--quiet', '--message', 'Submodule');
+  const head = git('rev-parse', 'HEAD');
+  assert.deepEqual(checkRepository(directory, base, head, defaults), []);
+});
+
+test('a TypeScript encoding comment fails', (context) => {
+  const found = findingsAfter(context, {}, { 'src/a.ts': '// Encoding: we base64 this\nexport const n = 1;\n' });
+  assert.equal(found.length, 1);
+});
+
+test('a Python encoding line on line 2 passes', (context) => {
+  const found = findingsAfter(context, {}, { 'app.py': 'n = 1\n# -*- coding: utf-8 -*-\n' });
+  assert.deepEqual(found, []);
+});
+
+test('a block license header may contain a blank line', (context) => {
+  const found = findingsAfter(
+    context,
+    {},
+    { 'src/a.ts': '/*\n * Copyright 2026 Example\n *\n * Permission is hereby granted\n */\nexport const n = 1;\n' },
+  );
+  assert.deepEqual(found, []);
+});
+
+test('a license word alone does not allow a header', (context) => {
+  const found = findingsAfter(context, {}, { 'src/a.ts': '// Poll the license server before start\nexport const n = 1;\n' });
+  assert.equal(found.length, 1);
+});
+
+test('punctuation alone is not a suppression reason', (context) => {
+  const found = findingsAfter(
+    context,
+    { 'src/a.ts': 'export const n = 1;\n', 'app.py': 'n = 1\n' },
+    { 'src/a.ts': '// @ts-ignore:\n// @ts-expect-error -\nexport const n = 1;\n', 'app.py': '# type: ignore -\nn = 1\n' },
+  );
+  assert.equal(found.length, 3);
+});
+
+test('a Suppress string in TypeScript is not a suppression', (context) => {
+  const found = findingsAfter(
+    context,
+    { 'src/a.ts': 'export const n = 1;\n' },
+    { 'src/a.ts': 'export const label = \'@SuppressWarnings("unchecked")\';\n' },
   );
   assert.deepEqual(found, []);
 });
