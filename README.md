@@ -501,9 +501,9 @@ These added lines fail:
 These added lines pass:
 
 - a license or copyright header at the top of a file
-- a lint or type suppression that states a reason, for example `eslint-disable-next-line <rule> -- <reason>`, `@ts-expect-error <reason>`, `# noqa: X <reason>`, `# type: ignore[x] <reason>`, or `@Suppress(...)` with a reason
+- a lint or type suppression that states a reason. The recognized forms are `eslint-disable-next-line <rule> -- <reason>`, `@ts-expect-error <reason>`, `@ts-ignore <reason>`, `# noqa: X <reason>`, `# type: ignore[x] <reason>`, `@Suppress(...)` or `@SuppressWarnings(...)` with a reason, `# shellcheck disable=SC... <reason>`, `//nolint:<linter> <reason>`, and `# pylint: disable=<name> <reason>`
 - a shebang or an encoding line
-- a generated file, matched by `generated-paths` or by a common generated marker such as `@generated`, `Code generated`, or `DO NOT EDIT`
+- a generated file, matched by `generated-paths` or by a leading comment `@generated`, `Code generated ... DO NOT EDIT`, or `This file was automatically generated`
 
 Markdown, txt, and other prose files are not checked. Unknown extensions are not checked.
 
