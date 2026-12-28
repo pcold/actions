@@ -293,3 +293,127 @@ The action fails before it posts anything if one of these variables has a value 
 - any variable whose name starts with `CLAUDE_CODE_USE_`
 
 It also refuses the other path's credentials. On `sub`, those are the federation rule ID and the organization ID. On `api`, that is the subscription's OAuth token. The action reads these credentials only from its inputs, so it ignores a job variable such as `CLAUDE_CODE_OAUTH_TOKEN`.
+
+## `gradle-ci.yml`
+
+This reusable workflow runs Gradle for a pull request or a push. It skips Gradle when only documentation changed. The skipped run still reports the check, so you can require the check.
+
+### Call it from a repository
+
+```yaml
+name: Gradle
+
+on:
+  pull_request:
+    types: [opened, reopened, synchronize]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  gradle:
+    uses: pcold/actions/.github/workflows/gradle-ci.yml@main
+    with:
+      java-version: '21'
+
+  gradle-check:
+    name: ${{ needs.gradle.outputs.check-name }}
+    needs: gradle
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - env:
+          RESULT: ${{ needs.gradle.result }}
+        run: test "$RESULT" = success
+```
+
+Your repository needs an executable `gradlew` in `working-directory`.
+
+The `gradle-check` job reports the check as `gradle check`. Use it if you already require a check with that name. Keep `if: always()`. Without that line, GitHub skips the job when Gradle fails, and a skipped check counts as passed.
+
+If you do not need that name, leave the `gradle-check` job out and require `gradle / gradle check`. The first part is the ID of the job in your workflow. The second part is `check-name`.
+
+Follow these rules when you change the triggers:
+
+- **Never call it on `pull_request_target`.** That event checks out the base branch, not the pull request. The workflow fails on it.
+- **Do not add `paths` or `paths-ignore`.** GitHub then starts no run for some pull requests, and a required check that never reports blocks the merge. Use `docs-paths` instead.
+- **Do not add `edited` unless another job in the file needs it.** An edit of the title, the description, or the base branch never runs Gradle.
+- **Push a commit after you change the base branch.** GitHub treats that change as an edit, so the earlier result stays on the pull request until you push.
+
+### When it runs Gradle
+
+| Event | Gradle runs |
+| --- | --- |
+| `pull_request` | if the whole pull request changes a file outside `docs-paths`, even if the last push changed only documentation |
+| `pull_request` with the action `edited` | never |
+| `push` | unless it adds one commit that changes only `docs-paths` to a commit that passed |
+| any other event, such as `merge_group` or `workflow_dispatch` | always |
+
+Gradle also runs if git cannot compare the commits. The job log gives the reason for each decision.
+
+A push needs proof that the commit before it passed, because a new push cancels the run in progress on the same branch. After each push that passes, the workflow saves a small cache entry for that commit. If the entry is missing, Gradle runs.
+
+`docs-paths` holds one glob on each line. A glob matches the whole path from the repository root and ignores case. `*` stops at a `/`, and `**` does not. A value that you set replaces the default. Add a path only if no Gradle task reads it. For example, leave out a Markdown file that a test loads or that the build packages.
+
+### Check names
+
+| Run | Check name |
+| --- | --- |
+| the full `task`, or a skip because only documentation changed | `gradle check` |
+| a draft pull request, if you set `draft-task` | `gradle check (draft)` |
+| the action `edited` | `gradle check (edited)` |
+
+An edited run has the same head commit as the run before it. If it passed as `gradle check`, it would hide a failure on that commit. The suffix keeps the earlier result in place.
+
+If you call the workflow more than once in a file, give each call its own `check-name`. Calls with the same name cancel each other.
+
+### Run less on a draft
+
+Set `draft-task` to run a cheaper task while a pull request is a draft. Then add `ready_for_review` to `types`, so that the full task runs when the draft becomes ready:
+
+```yaml
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+
+jobs:
+  gradle:
+    uses: pcold/actions/.github/workflows/gradle-ci.yml@main
+    with:
+      java-version: '21'
+      draft-task: compileJava
+```
+
+The draft run reports `gradle check (draft)`, so it never passes the required check. If you forget `ready_for_review`, the required check stays missing and the pull request cannot merge until the next push.
+
+### Caching
+
+Gradle runs with `--build-cache`. The workflow saves the Gradle caches only on the default branch, and pull requests read them. Keep the `push` trigger for that branch, or there is no cache to read.
+
+`cache-provider` selects how `gradle/actions/setup-gradle` stores them:
+
+- **`enhanced`** is the default. It is proprietary. It is free for public repositories and a free preview for private ones.
+- **`basic`** has the MIT license. It saves a new cache only when a build file changes, so the build cache gets older until then.
+
+### Workflow inputs
+
+| Input | Required | Default | Value |
+| --- | --- | --- | --- |
+| `java-version` | yes | | Version of Eclipse Temurin that runs Gradle |
+| `task` | no | `check` | Gradle tasks and options, separated by spaces. Quotes do not group words. |
+| `draft-task` | no | empty, which means `task` | Tasks and options for a draft pull request |
+| `check-name` | no | `gradle check` | Name of the check |
+| `docs-paths` | no | `*.md`, `**/README.md`, `docs/**/*.md`, `LICENSE` | Globs of files that no Gradle task reads, one on each line |
+| `working-directory` | no | `.` | Directory that contains `gradlew` |
+| `cache-provider` | no | `enhanced` | `enhanced` or `basic` |
+| `timeout-minutes` | no | `30` | Minutes before the job stops, as a number |
+
+### Workflow output
+
+| Output | Value |
+| --- | --- |
+| `check-name` | The `check-name` input with the suffix for this run, if it has one |
