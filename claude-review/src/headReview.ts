@@ -32,7 +32,11 @@ export function judgeHead({
     if (last.blocking) {
       return {
         passes: false,
-        message: `The completed review of ${currentHead} has blocking findings. Fix them, then add the re-review label.`,
+        message: [
+          `The completed review of ${currentHead} has blocking findings.`,
+          'Fix a DEFECT. For NEEDS JUSTIFICATION, put the justification in the pull request description.',
+          'Then add the re-review label.',
+        ].join(' '),
       };
     }
     return { passes: true, message: `A completed review covers the head ${currentHead}, forked from ${forkPoint}.` };

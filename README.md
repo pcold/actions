@@ -169,7 +169,8 @@ jobs:
 
 After a push to a high-risk pull request, the check fails. Add the `re-review` label. The check passes when the new review finishes with no blocking findings. These cases are less obvious:
 
-- A completed review whose only findings are NITs passes the check. A `DEFECT` or `NEEDS JUSTIFICATION` fails it. A `NIT` fails it only when the review ran with `nits-block: true`.
+- A completed review whose only findings are NITs passes the check. A `DEFECT` or `NEEDS JUSTIFICATION` fails it. That is a change from earlier versions, where the check ignored the verdict. A `NIT` fails it only when the review ran with `nits-block: true`.
+- To clear a `DEFECT`, fix it, push, and add `re-review`. To clear a `NEEDS JUSTIFICATION`, put the justification in the pull request description, then add `re-review`. The review reads the description. A reply in the thread is not enough on its own.
 - A later review that does not finish leaves an earlier completed review of the same head valid.
 - A change of the base branch fails the check if it changes where the pull request forked from its base.
 - A high-risk pull request that Dependabot wrote is held too. Add `re-review` to review it.
@@ -269,7 +270,7 @@ Keep the job's `timeout-minutes` above the action's, so that the action can repo
 ### What it leaves
 
 - **A summary comment.** It reads "Review running" during the review, then shows the verdict, the count for each severity, and a `Review auth:` line that names who paid. The job log has the same line. Each later run edits the same comment. A hidden line in it records the last completed review for the [optional checks](#optional-checks). If the review stops early, the comment says "Review incomplete" and gives the reason.
-- **A comment for each new finding.** The comment is on the finding's line. If the diff does not contain that line, the finding becomes an ordinary pull request comment. A `NIT` comment starts with its category tag, such as `[style]`. The review keeps at most 3 NITs.
+- **A comment for each new finding.** The comment is on the finding's line. If the diff does not contain that line, the finding becomes an ordinary pull request comment. A `NIT` comment starts with its category tag, such as `[style]`. The review keeps at most 3 new NITs. An earlier NIT that still stands is kept as well.
 - **`$RUNNER_TEMP/claude-review-messages.json`.** This file is a JSON array of the messages from the agent's run. The action writes it last, after the final summary, for both finished and incomplete reviews. Each finding in the structured output has a `category`. A NIT's category is one of `naming`, `style`, `docs`, `tests`, `clarity`, or `other`. An incomplete review fails the step, so a later step that reads the file needs `if: always()`. The file is missing if the action stops before the review starts, if the job is cancelled, or if the final summary cannot be posted.
 
 ### Requirements

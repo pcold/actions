@@ -19,7 +19,7 @@ This contract sets what to check in a pull request to this repository, and how s
 - **NEEDS JUSTIFICATION**: a violation of a "should" above. Blocks the head-review gate.
 - **NIT**: anything else that is worth a comment. Does not block the head-review gate, unless the caller sets `nits-block` to `true`.
 
-A review whose only findings are NITs is passing for the head-review gate. NITs never fail that check and never count as blocking findings. `DEFECT` and `NEEDS JUSTIFICATION` still block. Each NIT carries a category tag in the machine-readable output, so a harness can count recurring ones.
+A review whose only findings are NITs is passing for the head-review gate. NITs never fail that check and never count as blocking findings. `DEFECT` and `NEEDS JUSTIFICATION` block that gate. Each NIT carries a category tag in the machine-readable output, so a harness can count recurring ones. The cap of about 3 NITs applies to new NITs. An earlier NIT that still stands is returned with `posted` true and does not count toward the cap.
 
 The caller input `nits-block` defaults to `false`. `nits-block: true` keeps the strict behavior, where any finding blocks, for a project that still requires zero findings.
 
@@ -28,4 +28,4 @@ The caller input `nits-block` defaults to `false`. `nits-block: true` keeps the 
 - Read the surrounding file, not only the diff.
 - Name the input or the state that makes the code fail. If you cannot, do not report a defect.
 - Do not report formatting, a problem a linter or formatter already covers, or a problem that the change did not add or make worse.
-- Report at most about 3 NITs, and keep the most useful ones.
+- Report at most about 3 new NITs, and keep the most useful ones. An earlier finding that still stands is returned as well.

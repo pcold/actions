@@ -40,6 +40,7 @@ test('a covering review whose only findings are NITs passes, and a blocking revi
   const blocked = judge({ readLastReview: () => ({ head, forkPoint, blocking: true }) });
   assert.equal(blocked.passes, false);
   assert.match(blocked.message, /blocking findings/);
+  assert.match(blocked.message, /pull request description/);
   assert.match(blocked.message, /re-review label/);
 });
 

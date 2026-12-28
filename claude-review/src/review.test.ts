@@ -64,10 +64,10 @@ test('nits-block makes a NIT-only review BLOCK, and leaves an empty review CLEAN
   assert.match(composeSummary({ findings: [], notes: '' }, HEAD, true), /\*\*Verdict: CLEAN\*\*/);
 });
 
-test('prepareFindings keeps the first NITs up to the cap and tags each one', () => {
+test('prepareFindings keeps the first new NITs up to the cap and tags each one', () => {
   const nits = [1, 2, 3, 4, 5].map((line) => ({ ...finding('NIT', false, line === 1 ? 'style' : 'nope'), line }));
-  const prepared = prepareFindings([finding('DEFECT'), ...nits, finding('NIT', true, 'docs')]);
-  assert.equal(prepared.filter(({ severity }) => severity === 'NIT').length, NIT_CAP);
+  const prepared = prepareFindings([finding('DEFECT'), ...nits]);
+  assert.equal(prepared.filter(({ severity, posted }) => severity === 'NIT' && !posted).length, NIT_CAP);
   assert.deepEqual(
     prepared.filter(({ severity }) => severity === 'NIT').map(({ category, line }) => [category, line]),
     [
@@ -78,6 +78,17 @@ test('prepareFindings keeps the first NITs up to the cap and tags each one', () 
   );
   assert.equal(prepared[0]?.severity, 'DEFECT');
   assert.equal(prepared[0]?.category, '');
+});
+
+test('a posted NIT stays even after the cap, so its file can remain standing', () => {
+  const nits = [1, 2, 3].map((line) => ({ ...finding('NIT', false, 'style'), line }));
+  const standing = { ...finding('NIT', true, 'docs'), path: 'src/b.ts' };
+  const prepared = prepareFindings([...nits, standing, { ...finding('NIT', false, 'clarity'), line: 9 }]);
+  assert.deepEqual(
+    prepared.filter(({ posted }) => posted).map(({ path, category }) => [path, category]),
+    [['src/b.ts', 'docs']],
+  );
+  assert.equal(prepared.filter(({ severity, posted }) => severity === 'NIT' && !posted).length, NIT_CAP);
 });
 
 test('a finding an open thread already carries still counts', () => {
@@ -112,7 +123,8 @@ test('the prompt says how to mark a new finding, and which earlier ones to retur
 test('the prompt skips linter and formatter NITs, caps them, and asks for a category tag', () => {
   const prompt = reviewPrompt(ENVIRONMENT).replaceAll(/\s+/g, ' ');
   assert.ok(prompt.includes('Skip a NIT that a linter or formatter already covers.'));
-  assert.ok(prompt.includes(`Return at most ${NIT_CAP} NITs, the most useful first.`));
+  assert.ok(prompt.includes(`Return at most ${NIT_CAP} new NITs, the most useful first.`));
+  assert.ok(prompt.includes('That limit does not apply to an earlier finding with posted true.'));
   assert.ok(prompt.includes('Each NIT has category one of naming, style, docs, tests, clarity, other.'));
   const schema = reviewOptions(ENVIRONMENT, MODEL).outputFormat?.schema as {
     properties: { findings: { items: { properties: { category: unknown }; required: string[] } } };

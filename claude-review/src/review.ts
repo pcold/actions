@@ -6,7 +6,7 @@ import { required } from './signIn.ts';
 
 export const SEVERITIES = ['DEFECT', 'NEEDS JUSTIFICATION', 'NIT'] as const;
 
-/** About this many NITs per review. Extra ones are dropped, keeping the first, which the prompt asks to be the most useful. */
+/** About this many new NITs per review. Extra new ones are dropped. A NIT with `posted: true` is kept, because it still stands. */
 export const NIT_CAP = 3;
 
 export const NIT_CATEGORIES = ['naming', 'style', 'docs', 'tests', 'clarity', 'other'] as const;
@@ -73,12 +73,15 @@ function nitCategory(category: string | undefined): string {
   return (NIT_CATEGORIES as readonly string[]).includes(tag) ? tag : 'other';
 }
 
-/** Caps NITs and gives each one a category. DEFECT and NEEDS JUSTIFICATION stay as they are. */
+/** Caps new NITs and gives each NIT a category. Posted NITs, DEFECT, and NEEDS JUSTIFICATION stay. */
 export function prepareFindings(findings: readonly Finding[]): Finding[] {
   let nits = 0;
   return findings.flatMap((finding) => {
     if (finding.severity !== 'NIT') {
       return [{ ...finding, category: '' }];
+    }
+    if (finding.posted) {
+      return [{ ...finding, category: nitCategory(finding.category) }];
     }
     nits += 1;
     return nits <= NIT_CAP ? [{ ...finding, category: nitCategory(finding.category) }] : [];
@@ -119,8 +122,9 @@ Return the structured output:
 - findings: a DEFECT is a MUST violation or a bug, NEEDS JUSTIFICATION a SHOULD violation, NIT the rest. line is at
   the head, from Read or Grep, never counted in the diff. body says what is wrong and the fix. posted is false. Also
   return, posted true, each open earlier finding, in any file, that stands and was not deferred or declined with reason.
-  Skip a NIT that a linter or formatter already covers. Return at most ${NIT_CAP} NITs, the most useful first. Each NIT
-  has category one of ${NIT_CATEGORIES.join(', ')}. Any other finding has category "".
+  Skip a NIT that a linter or formatter already covers. Return at most ${NIT_CAP} new NITs, the most useful first.
+  That limit does not apply to an earlier finding with posted true. Each NIT has category one of
+  ${NIT_CATEGORIES.join(', ')}. Any other finding has category "".
 - notes: a few lines on which open threads the changes fixed, and what you did not check.
 
 ${environment.INSTRUCTIONS}`;

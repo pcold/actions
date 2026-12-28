@@ -202,6 +202,17 @@ test('nits-block true makes a NIT-only review BLOCK and record that it blocks', 
   assert.ok(summary?.includes(recordOf([], true)), summary ?? '');
 });
 
+test('a posted NIT after three new ones stays in the standing paths', async (context) => {
+  const { status, output, recordOf, sent } = await reviewOutcome(context, [
+    nit(1, 'naming'),
+    nit(2, 'style'),
+    nit(3, 'docs'),
+    { path: 'b.ts', line: 4, severity: 'NIT', body: 'Still open.', posted: true, category: 'clarity' },
+  ]);
+  assert.equal(status, 0, output);
+  assert.ok(sent.at(-1)?.includes(recordOf(['b.ts'], false)), sent.at(-1) ?? '');
+});
+
 test('more than three NITs are capped, and each kept NIT keeps its category in the messages', async (context) => {
   const findings = [nit(1, 'naming'), nit(2, 'style'), nit(3, 'docs'), nit(4, 'tests'), nit(5, 'clarity')];
   const { status, output, sent, messages } = await reviewOutcome(context, findings);
