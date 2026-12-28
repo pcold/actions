@@ -27,6 +27,7 @@ on:
       high-risk-changed-lines: { type: string, default: '1000' }
       max-turns: { type: string, default: '80' }
       timeout-minutes: { type: string, default: '25' }
+      nits-block: { type: string, default: 'false' }
       mcp-tools: { type: string, default: '' }
       review-auth: { type: string, default: '' }
       anthropic-federation-rule-id: { type: string, default: '' }
@@ -93,6 +94,7 @@ jobs:
           high-risk-changed-lines: ${{ inputs.high-risk-changed-lines }}
           max-turns: ${{ inputs.max-turns }}
           timeout-minutes: ${{ inputs.timeout-minutes }}
+          nits-block: ${{ inputs.nits-block }}
           mcp-tools: ${{ inputs.mcp-tools }}
           review-auth: ${{ inputs.review-auth }}
           claude-code-oauth-token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}

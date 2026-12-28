@@ -234,6 +234,16 @@ test('a removed file breaks callers', () => {
   }
 });
 
+test('nits-block is optional, defaults to false, and a caller that omits it still works', () => {
+  for (const path of [ACTION, REVIEW]) {
+    const current = readYaml(path === ACTION ? '../action.yml' : `../../${path}`);
+    const inputs = path === ACTION ? current.inputs : current.on.workflow_call.inputs;
+    assert.equal(inputs['nits-block']?.required ?? false, false, path);
+    assert.equal(String(inputs['nits-block']?.default), 'false', path);
+    assert.deepEqual(breaks(atBaseline(path), current), []);
+  }
+});
+
 test('a new job may ask for what any job had, an old one only for what it had itself', () => {
   const before = atBaseline(REVIEW);
   before.jobs.label = { permissions: { contents: 'read' } };

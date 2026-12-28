@@ -6,11 +6,11 @@ Shared GitHub Actions.
 
 This action reviews a pull request with the Claude Agent SDK. It checks the diff against your review contract and rule files. It then posts each finding on its line and a summary with one verdict:
 
-- `BLOCK`: at least one finding is a `DEFECT`.
+- `BLOCK`: at least one finding is a `DEFECT`, or `nits-block` is `true` and there is any finding.
 - `PROCEED WITH JUSTIFICATIONS`: the worst finding is `NEEDS JUSTIFICATION`.
-- `CLEAN`: there are no findings, or every finding is a `NIT`.
+- `CLEAN`: there are no findings, or every finding is a `NIT` and `nits-block` is `false`.
 
-The verdict does not set the job status. A review that ends in `BLOCK` passes the job. A review that does not finish fails it.
+The verdict does not set the review job's status. A review that ends in `BLOCK` passes that job. A review that does not finish fails it. NITs never fail the review check. The [head-review gate](#require-a-review-at-the-head) fails a covering review that has blocking findings: a `DEFECT`, a `NEEDS JUSTIFICATION`, or a `NIT` when `nits-block` is `true`.
 
 ### What it guards against
 
@@ -167,9 +167,9 @@ jobs:
 - **Keep `synchronize` and `edited` in `types`.** They run the check after a push and after a change of the base branch. Neither one starts a review.
 - **Keep `if: always()`.** The check must also run when the review failed, was skipped, or was cancelled. Without that line, those runs do not report the required check, and the pull request cannot merge.
 
-After a push to a high-risk pull request, the check fails. Add the `re-review` label, and the check passes when the new review finishes. These cases are less obvious:
+After a push to a high-risk pull request, the check fails. Add the `re-review` label. The check passes when the new review finishes with no blocking findings. These cases are less obvious:
 
-- A completed review that ends in `BLOCK` passes the check, because the check does not look at the verdict.
+- A completed review whose only findings are NITs passes the check. A `DEFECT` or `NEEDS JUSTIFICATION` fails it. A `NIT` fails it only when the review ran with `nits-block: true`.
 - A later review that does not finish leaves an earlier completed review of the same head valid.
 - A change of the base branch fails the check if it changes where the pull request forked from its base.
 - A high-risk pull request that Dependabot wrote is held too. Add `re-review` to review it.
@@ -243,6 +243,7 @@ Keep the job's `timeout-minutes` above the action's, so that the action can repo
 | `instructions` | no | empty | Text added to the end of the prompt |
 | `max-turns` | no | `80` | Turns before the review stops as incomplete |
 | `timeout-minutes` | no | `25` | Minutes before the review stops as incomplete |
+| `nits-block` | no | `false` | `true` if a `NIT` blocks the head-review gate. `false` leaves NITs non-blocking |
 | `mcp-tools` | no | empty | Tools from the servers in `.mcp.json` that the agent may call, separated by commas without spaces |
 | `review-auth` | no | empty, which means `sub` | `sub` bills a Claude subscription, and `api` bills Console API credits |
 | `claude-code-oauth-token` | on `sub` | empty | OAuth token of the Claude subscription. Leave it empty on `api`. |
@@ -268,8 +269,8 @@ Keep the job's `timeout-minutes` above the action's, so that the action can repo
 ### What it leaves
 
 - **A summary comment.** It reads "Review running" during the review, then shows the verdict, the count for each severity, and a `Review auth:` line that names who paid. The job log has the same line. Each later run edits the same comment. A hidden line in it records the last completed review for the [optional checks](#optional-checks). If the review stops early, the comment says "Review incomplete" and gives the reason.
-- **A comment for each new finding.** The comment is on the finding's line. If the diff does not contain that line, the finding becomes an ordinary pull request comment.
-- **`$RUNNER_TEMP/claude-review-messages.json`.** This file is a JSON array of the messages from the agent's run. The action writes it last, after the final summary, for both finished and incomplete reviews. An incomplete review fails the step, so a later step that reads the file needs `if: always()`. The file is missing if the action stops before the review starts, if the job is cancelled, or if the final summary cannot be posted.
+- **A comment for each new finding.** The comment is on the finding's line. If the diff does not contain that line, the finding becomes an ordinary pull request comment. A `NIT` comment starts with its category tag, such as `[style]`. The review keeps at most 3 NITs.
+- **`$RUNNER_TEMP/claude-review-messages.json`.** This file is a JSON array of the messages from the agent's run. The action writes it last, after the final summary, for both finished and incomplete reviews. Each finding in the structured output has a `category`. A NIT's category is one of `naming`, `style`, `docs`, `tests`, `clarity`, or `other`. An incomplete review fails the step, so a later step that reads the file needs `if: always()`. The file is missing if the action stops before the review starts, if the job is cancelled, or if the final summary cannot be posted.
 
 ### Requirements
 

@@ -4,7 +4,16 @@ import { accessSync, writeFileSync } from 'node:fs';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
-import { composeSummary, postFinding, reviewOptions, reviewPrompt, upsertSummary } from './review.ts';
+import {
+  composeSummary,
+  findingsBlock,
+  nitsBlockFrom,
+  postFinding,
+  prepareFindings,
+  reviewOptions,
+  reviewPrompt,
+  upsertSummary,
+} from './review.ts';
 import type { CompletedReview, Outcome } from './review.ts';
 import { forkPointOf, highRiskReasons, riskRulesFrom } from './risk.ts';
 import { PAYERS, required, signInFrom, withInputs, writeIdentityToken } from './signIn.ts';
@@ -15,6 +24,7 @@ const signInLine = `Review auth: \`${signIn}\` (${PAYERS[signIn]})`;
 console.log(signInLine);
 
 accessSync(required(environment, 'CONTRACT'));
+const nitsBlock = nitsBlockFrom(environment);
 
 const base = required(environment, 'BASE_SHA');
 const head = required(environment, 'HEAD_SHA');
@@ -57,10 +67,20 @@ let summary: string;
 let completed: CompletedReview | undefined;
 try {
   const outcome = await review();
-  outcome.findings.filter(({ posted }) => !posted).forEach((finding) => postFinding(pull, head, finding));
-  summary = composeSummary(outcome, head);
-  const standing = new Set(outcome.findings.filter(({ posted }) => posted).map(({ path }) => path));
-  completed = { head, forkPoint: forkPointOf(base, head, process.cwd()), standingPaths: [...standing] };
+  const findings = prepareFindings(outcome.findings);
+  const result = messages.find((message) => message.type === 'result');
+  if (result && 'structured_output' in result) {
+    result.structured_output = { findings, notes: outcome.notes };
+  }
+  findings.filter(({ posted }) => !posted).forEach((finding) => postFinding(pull, head, finding));
+  summary = composeSummary({ findings, notes: outcome.notes }, head, nitsBlock);
+  const standing = new Set(findings.filter(({ posted }) => posted).map(({ path }) => path));
+  completed = {
+    head,
+    forkPoint: forkPointOf(base, head, process.cwd()),
+    standingPaths: [...standing],
+    blocking: findingsBlock(findings, nitsBlock),
+  };
 } catch (error) {
   const reason = abortController.signal.aborted ? `it ran past ${minutes} minutes` : String(error);
   summary = `**Review incomplete** at \`${head.slice(0, 7)}\`: ${reason}`;

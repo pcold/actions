@@ -15,9 +15,10 @@ export function defaultInputs(): Record<string, string> {
   return Object.fromEntries(Object.entries(inputs).map(([name, input]) => [name, input.default ?? '']));
 }
 
-export function recordLine(head: string, forkPoint: string, standingPaths: unknown = []): string {
+export function recordLine(head: string, forkPoint: string, standingPaths: unknown = [], blocking?: boolean): string {
   const encoded = Buffer.from(JSON.stringify(standingPaths)).toString('base64');
-  return `<!-- claude-review-head: ${head} ${forkPoint} ${encoded} -->`;
+  const flag = blocking === undefined ? '' : ` ${blocking ? 1 : 0}`;
+  return `<!-- claude-review-head: ${head} ${forkPoint} ${encoded}${flag} -->`;
 }
 
 /** Content by path, where null deletes the file. */

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, readFileSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { delimiter, join } from 'node:path';
 import { text } from 'node:stream/consumers';
@@ -15,9 +15,10 @@ interface Run {
   readonly output: string;
   /** The head's short SHA. */
   readonly head: string;
-  readonly recordOf: (...standingPaths: readonly string[]) => string;
+  readonly recordOf: (standingPaths: readonly string[], blocking?: boolean) => string;
   /** Each comment body the run sent to a `gh` that finds no earlier summary and accepts every write. */
   readonly sent: readonly string[];
+  readonly messages: unknown;
 }
 
 /** Reviews a pull request that adds the file `added`. */
@@ -71,8 +72,11 @@ async function runMain(
     status,
     output: chunks.join(''),
     head: HEAD_SHA.slice(0, 7),
-    recordOf: (...standingPaths) => recordLine(HEAD_SHA, fork, standingPaths),
+    recordOf: (standingPaths, blocking) => recordLine(HEAD_SHA, fork, standingPaths, blocking),
     sent,
+    messages: existsSync(join(directory, 'claude-review-messages.json'))
+      ? JSON.parse(readFileSync(join(directory, 'claude-review-messages.json'), 'utf8'))
+      : [],
   };
 }
 
@@ -120,9 +124,9 @@ const SIGN_IN = 'Review auth: `sub` (Claude subscription)';
 test('a finished review replaces its running notice with the verdict its findings earn, sign-in last', async (context) => {
   const outcome = {
     findings: [
-      { path: 'a.ts', line: 3, severity: 'NIT', body: 'New.', posted: false },
-      { path: 'b.ts', line: 9, severity: 'DEFECT', body: 'Still open.', posted: true },
-      { path: 'b.ts', line: 12, severity: 'NIT', body: 'Still open too.', posted: true },
+      { path: 'a.ts', line: 3, severity: 'NIT', body: 'New.', posted: false, category: 'style' },
+      { path: 'b.ts', line: 9, severity: 'DEFECT', body: 'Still open.', posted: true, category: '' },
+      { path: 'b.ts', line: 12, severity: 'NIT', body: 'Still open too.', posted: true, category: 'docs' },
     ],
     notes: 'All read.',
   };
@@ -133,13 +137,97 @@ test('a finished review replaces its running notice with the verdict its finding
   assert.equal(status, 0, output);
   const [notice, comment, summary, ...more] = sent;
   assert.equal(notice, running(head));
-  assert.equal(comment, '**NIT** New.');
+  assert.equal(comment, '**NIT** [style] New.');
   assert.deepEqual(more, []);
   const verdict = `All read.\n\n**Verdict: BLOCK** at \`${head}\`\n`;
-  assert.ok(summary?.startsWith(`<!-- claude-review -->\n${recordOf('b.ts')}\n${verdict}`), summary);
+  assert.ok(summary?.startsWith(`<!-- claude-review -->\n${recordOf(['b.ts'], true)}\n${verdict}`), summary);
   assert.ok(summary?.endsWith(`\n\n${SIGN_IN}`));
   assert.ok(output.includes(SIGN_IN), output);
   assert.doesNotMatch(output, /dummy-token/);
+});
+
+async function reviewOutcome(
+  context: TestContext,
+  findings: readonly object[],
+  inputs: object = {},
+): Promise<Awaited<ReturnType<typeof runMain>>> {
+  const block = { type: 'tool_use', id: 't', name: 'StructuredOutput', input: {} };
+  const delta = { type: 'input_json_delta', partial_json: JSON.stringify({ findings, notes: 'All read.' }) };
+  const { environment } = await fakeApi(context, block, delta);
+  return runMain(context, inputs, environment);
+}
+
+function nit(line: number, category: string, posted = false): object {
+  return { path: 'a.ts', line, severity: 'NIT', body: `Nit ${line}.`, posted, category };
+}
+
+test('a NIT-only review is CLEAN, records that it does not block, and tags each NIT', async (context) => {
+  const { status, output, head, recordOf, sent, messages } = await reviewOutcome(context, [
+    nit(3, 'style'),
+    nit(4, 'docs'),
+  ]);
+  assert.equal(status, 0, output);
+  const [, first, second, summary] = sent;
+  assert.equal(first, '**NIT** [style] Nit 3.');
+  assert.equal(second, '**NIT** [docs] Nit 4.');
+  assert.ok(summary?.includes(`**Verdict: CLEAN** at \`${head}\``), summary ?? '');
+  assert.ok(summary?.includes(recordOf([], false)), summary ?? '');
+  const result = (messages as { type: string; structured_output?: { findings: { category: string }[] } }[]).find(
+    (message) => message.type === 'result',
+  );
+  assert.deepEqual(
+    result?.structured_output?.findings.map(({ category }) => category),
+    ['style', 'docs'],
+  );
+});
+
+test('a defect plus NITs is BLOCK and records that the review blocks', async (context) => {
+  const { status, output, head, recordOf, sent } = await reviewOutcome(context, [
+    { path: 'a.ts', line: 3, severity: 'DEFECT', body: 'Wrong.', posted: false, category: '' },
+    nit(4, 'style'),
+  ]);
+  assert.equal(status, 0, output);
+  const summary = sent.at(-1);
+  assert.ok(summary?.includes(`**Verdict: BLOCK** at \`${head}\``), summary ?? '');
+  assert.ok(summary?.includes(recordOf([], true)), summary ?? '');
+});
+
+test('nits-block true makes a NIT-only review BLOCK and record that it blocks', async (context) => {
+  const { status, output, head, recordOf, sent } = await reviewOutcome(context, [nit(3, 'clarity')], {
+    'nits-block': 'true',
+  });
+  assert.equal(status, 0, output);
+  const summary = sent.at(-1);
+  assert.ok(summary?.includes(`**Verdict: BLOCK** at \`${head}\``), summary ?? '');
+  assert.ok(summary?.includes(recordOf([], true)), summary ?? '');
+});
+
+test('more than three NITs are capped, and each kept NIT keeps its category in the messages', async (context) => {
+  const findings = [nit(1, 'naming'), nit(2, 'style'), nit(3, 'docs'), nit(4, 'tests'), nit(5, 'clarity')];
+  const { status, output, sent, messages } = await reviewOutcome(context, findings);
+  assert.equal(status, 0, output);
+  const comments = sent.filter((body) => body.startsWith('**NIT**'));
+  assert.deepEqual(comments, ['**NIT** [naming] Nit 1.', '**NIT** [style] Nit 2.', '**NIT** [docs] Nit 3.']);
+  const result = (messages as { type: string; structured_output?: { findings: { category: string }[] } }[]).find(
+    (message) => message.type === 'result',
+  );
+  assert.deepEqual(
+    result?.structured_output?.findings.map(({ category }) => category),
+    ['naming', 'style', 'docs'],
+  );
+});
+
+test('an omitted nits-block keeps NITs from blocking, as a caller of main does today', async (context) => {
+  const { status, sent, recordOf } = await reviewOutcome(context, [nit(3, 'other')], { 'nits-block': undefined });
+  assert.equal(status, 0);
+  assert.ok(sent.at(-1)?.includes(recordOf([], false)));
+});
+
+test('a nits-block that is neither true nor false fails before anything reaches GitHub', async (context) => {
+  const { status, output, sent } = await runMain(context, { 'nits-block': 'yes' });
+  assert.equal(status, 1);
+  assert.match(output, /NITS_BLOCK is "yes"/);
+  assert.deepEqual(sent, []);
 });
 
 test('a run that ends in prose is incomplete, and a verdict in that prose never reaches the PR', async (context) => {
