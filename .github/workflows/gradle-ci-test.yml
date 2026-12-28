@@ -25,7 +25,7 @@ jobs:
         with:
           node-version: '22.18'
       - run: npm install --legacy-peer-deps --no-package-lock --no-save --ignore-scripts typescript@6.0.3 @types/node@26.6.6 yaml@2.9.1
-      - run: node --test ../gradle-ci/workflow.test.ts
+      - run: node --test ../gradle-ci/*.test.ts
       - name: Type-check
         run: npx tsc --noEmit --strict --module nodenext --skipLibCheck --types node --allowImportingTsExtensions ../gradle-ci/*.ts
 
@@ -58,3 +58,11 @@ jobs:
       check-name: docs-only check
       docs-paths: '**'
       working-directory: gradle-ci/fixture
+
+  public-guard:
+    uses: ./.github/workflows/gradle-ci.yml
+    with:
+      java-version: '21'
+      check-name: public-guard check
+      working-directory: gradle-ci/fixture
+      self-hosted: true

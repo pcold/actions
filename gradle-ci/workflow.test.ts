@@ -13,26 +13,34 @@ import type { Files, Repository } from '../claude-review/src/fixtures.ts';
 const workflow = readYaml('../../.github/workflows/gradle-ci.yml');
 const { gradle } = workflow.jobs;
 const steps: readonly any[] = gradle.steps;
-const [checkout] = steps;
+const checkout = steps.find(({ uses }) => uses?.startsWith('actions/checkout@'));
 const decideStep = steps.find(({ id }) => id === 'decide');
 const markerStep = steps.find(({ id }) => id === 'marker');
 const gradlewStep = steps.find(({ run }) => run?.includes('./gradlew'));
 const stepUsing = (action: string): any => steps.find(({ uses }) => uses?.startsWith(`${action}@`));
 
-type Inputs = Record<string, string | number>;
+type Inputs = Record<string, string | number | boolean>;
 
 interface Context {
   readonly github: any;
   readonly inputs: Inputs;
   readonly steps?: any;
   readonly runner?: any;
+  readonly needs?: any;
+  readonly cancelled?: boolean;
 }
 
 /** These operators mean the same in JavaScript, except that GitHub's `==` ignores case. */
 function evaluate(expression: string, context: Context): unknown {
   const at = (path: string): unknown => path.split('.').reduce((value: any, key) => value?.[key], context) ?? null;
-  const script = expression.replaceAll(/\b(github|inputs|runner|steps)(\.[\w-]+)+/g, (path) => `at('${path}')`);
-  return new Function('at', 'inputs', 'toJSON', `return ${script}`)(at, context.inputs, JSON.stringify);
+  const script = expression.replaceAll(/\b(github|inputs|runner|steps|needs)(\.[\w-]+)+/g, (path) => `at('${path}')`);
+  return new Function('at', 'inputs', 'toJSON', 'cancelled', 'always', `return ${script}`)(
+    at,
+    context.inputs,
+    JSON.stringify,
+    () => context.cancelled === true,
+    () => true,
+  );
 }
 
 function render(template: unknown, context: Context): string {
@@ -262,7 +270,9 @@ test('a skip runs neither Java, Gradle nor its setup, and only a push looks for 
 test('a failure stops the job before the marker, because no step hides it or runs after it', () => {
   for (const holder of [gradle, ...steps]) {
     assert.equal(holder['continue-on-error'], undefined);
-    assert.doesNotMatch(String(holder.if), /\b(always|failure|cancelled)\(/);
+    if (holder !== gradle && holder !== steps[0]) {
+      assert.doesNotMatch(String(holder.if), /\b(always|failure|cancelled)\(/);
+    }
   }
 });
 
@@ -393,8 +403,11 @@ test('the step fails if Gradle fails, or if there is no task to run', (context) 
 });
 
 test('the job may only read contents, and the checkout keeps no token', () => {
-  assert.deepEqual(Object.keys(workflow.jobs), ['gradle']);
-  assert.deepEqual([workflow.permissions, gradle.permissions], [{}, { contents: 'read' }]);
+  assert.deepEqual(Object.keys(workflow.jobs), ['pick-runner', 'gradle']);
+  assert.deepEqual(
+    [workflow.permissions, workflow.jobs['pick-runner'].permissions, gradle.permissions],
+    [{}, { contents: 'read' }, { contents: 'read' }],
+  );
   assert.equal(checkout.with['persist-credentials'], false);
 });
 
@@ -403,6 +416,65 @@ test('the Java version, the cache provider and the timeout come from the caller'
   assert.equal(render(stepUsing('actions/setup-java').with['java-version'], context), '21');
   assert.equal(render(stepUsing('gradle/actions/setup-gradle').with['cache-provider'], context), 'basic');
   assert.equal(render(gradle['timeout-minutes'], context), '5');
+});
+
+test('the default caller still runs Gradle on ubuntu-latest under the same check name', () => {
+  const pick = workflow.jobs['pick-runner'];
+  assert.equal(workflow.on.workflow_call.inputs['self-hosted'].default, false);
+  assert.match(String(pick.if), /inputs\.self-hosted/);
+  const skipped = {
+    github: pull(),
+    inputs: inputsWith(),
+    needs: { 'pick-runner': { result: 'skipped', outputs: {} } },
+  };
+  assert.equal(render(gradle['runs-on'], skipped), 'ubuntu-latest');
+  assert.equal(render(gradle.name, skipped), 'gradle check');
+  assert.equal(gradle.needs, 'pick-runner');
+  const gradleIf = String(gradle.if).replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+  assert.equal(evaluate(gradleIf, skipped), true);
+  assert.equal(evaluate(gradleIf, { ...skipped, cancelled: true }), false);
+  assert.equal(
+    evaluate(gradleIf, { ...skipped, cancelled: true, needs: { 'pick-runner': { result: 'cancelled', outputs: {} } } }),
+    true,
+  );
+  for (const result of ['failure', 'cancelled'] as const) {
+    const context = { ...skipped, needs: { 'pick-runner': { result, outputs: {} } } };
+    assert.equal(evaluate(gradleIf, context), true);
+  }
+  const fixture = readYaml('../../.github/workflows/gradle-ci-test.yml').jobs.fixture;
+  assert.equal(fixture.with['self-hosted'], undefined);
+  assert.equal(fixture.with['java-version'], '21');
+  const groupOf = (result: string): string =>
+    render(gradle.concurrency.group, { ...skipped, needs: { 'pick-runner': { result, outputs: {} } } });
+  assert.equal(groupOf('skipped'), groupOf('failure'));
+  assert.equal(groupOf('success'), groupOf('skipped'));
+  assert.notEqual(groupOf('cancelled'), groupOf('skipped'));
+  const failStep = steps[0];
+  assert.equal(failStep.if, "always() && needs.pick-runner.result == 'cancelled'");
+  assert.equal(evaluate(failStep.if, skipped), false);
+  assert.equal(evaluate(failStep.if, { ...skipped, needs: { 'pick-runner': { result: 'cancelled', outputs: {} } } }), true);
+});
+
+test('a failed pick still lets Gradle run on the hosted runner, and the warn step says so', () => {
+  const pick = workflow.jobs['pick-runner'];
+  assert.equal(pick['continue-on-error'], true);
+  const warn = steps.find(({ name }) => name === 'Warn if the pick left no label');
+  const optedIn = { github: pull(), inputs: inputsWith({ 'self-hosted': true }) };
+  assert.equal(
+    evaluate(warn.if, { ...optedIn, needs: { 'pick-runner': { result: 'failure', outputs: { label: '' } } } }),
+    true,
+  );
+  assert.equal(
+    evaluate(warn.if, {
+      ...optedIn,
+      needs: { 'pick-runner': { result: 'success', outputs: { label: 'self-hosted' } } },
+    }),
+    false,
+  );
+  assert.equal(
+    evaluate(warn.if, { ...optedIn, needs: { 'pick-runner': { result: 'skipped', outputs: { label: '' } } } }),
+    false,
+  );
 });
 
 test('the job that keeps the required name passes only if the called workflow did', (context) => {

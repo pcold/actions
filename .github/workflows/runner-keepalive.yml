@@ -1,0 +1,43 @@
+name: Runner keepalive
+
+# GitHub deletes a self-hosted runner that has not connected for 14 days. This starts every stopped spot host
+# so a later pick-runner can find it. A red run means a listed runner, named like its instance, did not come online.
+
+on:
+  workflow_call:
+    inputs:
+      runner-instances: { type: string, required: true }
+      cloud-project: { type: string, required: true }
+      cloud-zone: { type: string, required: true }
+      self-hosted-label: { type: string, default: self-hosted }
+    secrets:
+      RUNNER_STATUS_TOKEN: { required: true }
+      CLOUD_CREDENTIALS: { required: true }
+
+permissions: {}
+
+jobs:
+  keepalive:
+    name: Keep runners registered
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .pcold-actions
+          persist-credentials: false
+      - name: Start every stopped spot host and wait for its runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+          CLOUD_CREDENTIALS: ${{ secrets.CLOUD_CREDENTIALS }}
+          RUNNER_INSTANCES: ${{ inputs.runner-instances }}
+          CLOUD_PROJECT: ${{ inputs.cloud-project }}
+          CLOUD_ZONE: ${{ inputs.cloud-zone }}
+          SELF_HOSTED_LABEL: ${{ inputs.self-hosted-label }}
+          REPO_VISIBILITY: ${{ github.event.repository.visibility }}
+        run: bash .pcold-actions/gradle-ci/keep-runners.sh

@@ -298,7 +298,7 @@ It also refuses the other path's credentials. On `sub`, those are the federation
 
 ## `gradle-ci.yml`
 
-This reusable workflow runs Gradle for a pull request or a push. It skips Gradle when only documentation changed. The skipped run still reports the check, so you can require the check.
+This reusable workflow runs Gradle for a pull request or a push. It skips Gradle when only documentation changed. The skipped run still reports the check, so you can require the check. By default it runs on `ubuntu-latest`. A private repository can opt in to a self-hosted runner.
 
 ### Call it from a repository
 
@@ -414,6 +414,47 @@ Gradle runs with `--build-cache`. The workflow saves the Gradle caches only on t
 | `working-directory` | no | `.` | Directory that contains `gradlew` |
 | `cache-provider` | no | `enhanced` | `enhanced` or `basic` |
 | `timeout-minutes` | no | `30` | Minutes before the job stops, as a number |
+| `self-hosted` | no | `false` | When true, a first job picks a runner. Existing callers that omit it still use `ubuntu-latest`. |
+| `self-hosted-label` | no | `self-hosted` | Label of the self-hosted runner |
+| `may-start` | no | `false` | When true, start a stopped spot instance if none is online |
+| `runner-instances` | no | empty | Instance names to start, one on each line |
+| `cloud-project` | no | empty | Project that holds those instances |
+| `cloud-zone` | no | empty | Zone of those instances |
+
+### Self-hosted runners
+
+Leave `self-hosted` unset, or `false`, and the Gradle job still runs on `ubuntu-latest`. The required check name does not change when you opt in.
+
+A public repository never uses a self-hosted runner, even if the caller sets `self-hosted: true`. A fork pull request can run untrusted code, and a self-hosted runner keeps that code on a machine you own. The pick-runner step reads the repository visibility and forces the hosted runner. The same step also forces hosted for a pull request whose head is a fork.
+
+On a private repository that opts in:
+
+1. If a runner with `self-hosted-label` is online, the Gradle job uses that label.
+2. If none is online and `may-start` is true, the job starts a listed instance only when that instance is already spot. It never creates a standard VM, and it never starts a VM that is not spot.
+3. If no spot runner comes online, the Gradle job falls back to `ubuntu-latest`. The pick-runner step writes a warning and a job summary that it did. If the pick job fails before it chooses, Gradle still runs on `ubuntu-latest` and writes that warning.
+
+The pick runs before the `docs-paths` decision, so a documentation-only change can still start a spot instance when `self-hosted` and `may-start` are true.
+
+Pass `RUNNER_STATUS_TOKEN` with permission to list the repository's runners. To start instances, also pass `CLOUD_CREDENTIALS`, a service-account key that can describe and start those instances. The called workflow asks only for `contents: read`, so a default caller does not grant a new permission. These workflows never stop an instance. The VM must shut itself down when it is idle.
+
+### Keepalive
+
+GitHub deletes a self-hosted runner that has not connected for 14 days. Call `runner-keepalive.yml` on a schedule from a private repository:
+
+```yaml
+jobs:
+  keepalive:
+    uses: pcold/actions/.github/workflows/runner-keepalive.yml@main
+    with:
+      runner-instances: ${{ vars.RUNNER_INSTANCES }}
+      cloud-project: ${{ vars.CLOUD_PROJECT }}
+      cloud-zone: ${{ vars.CLOUD_ZONE }}
+    secrets:
+      RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
+      CLOUD_CREDENTIALS: ${{ secrets.CLOUD_CREDENTIALS }}
+```
+
+The workflow starts each stopped instance only if it is spot, then waits until a runner named like that instance is online. `self-hosted-label` is optional and defaults to `self-hosted`. It must match the label used for `gradle-ci.yml`. A public repository skips the start. These workflows never stop an instance.
 
 ### Workflow output
 
