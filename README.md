@@ -429,9 +429,9 @@ On a private repository that opts in:
 
 1. If a runner with `self-hosted-label` is online, the Gradle job uses that label.
 2. If none is online and `may-start` is true, the job starts a listed instance only when that instance is already spot. It never creates a standard VM, and it never starts a VM that is not spot.
-3. If no spot runner comes online, the Gradle job falls back to `ubuntu-latest`. The pick-runner step writes a warning and a job summary that it did.
+3. If no spot runner comes online, the Gradle job falls back to `ubuntu-latest`. The pick-runner step writes a warning and a job summary that it did. A failed pick does the same, so the required check still runs.
 
-Pass `RUNNER_STATUS_TOKEN` with permission to list the repository's runners. To start instances, also pass `CLOUD_CREDENTIALS`, a service-account key that can describe and start those instances. The called workflow asks only for `contents: read`, so a default caller does not grant a new permission.
+Pass `RUNNER_STATUS_TOKEN` with permission to list the repository's runners. To start instances, also pass `CLOUD_CREDENTIALS`, a service-account key that can describe and start those instances. The called workflow asks only for `contents: read`, so a default caller does not grant a new permission. These workflows never stop an instance. The VM must shut itself down when it is idle.
 
 ### Keepalive
 
@@ -450,7 +450,7 @@ jobs:
       CLOUD_CREDENTIALS: ${{ secrets.CLOUD_CREDENTIALS }}
 ```
 
-The workflow starts each stopped instance only if it is spot, then waits until a matching runner is online. A public repository skips the start.
+The workflow starts each stopped instance only if it is spot, then waits until a runner named like that instance is online. A public repository skips the start. These workflows never stop an instance.
 
 ### Workflow output
 

@@ -37,9 +37,21 @@ online_runner() {
   fi
   local runners
   runners=$(GH_TOKEN=$token gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runners")
-  jq -e --arg label "$self_hosted_label" \
-    '[.runners[]? | select(.status == "online") | .labels[]?.name] | index($label) != null' \
-    <<< "$runners" >/dev/null
+  jq -es --arg label "$self_hosted_label" \
+    '[.[].runners[]? | select(.status == "online") | .labels[]?.name] | index($label) != null' \
+    <<< "$runners" | grep -qx true
+}
+
+online_named() {
+  local token=${RUNNER_STATUS_TOKEN:-} name=$1
+  if [[ -z $token ]]; then
+    return 1
+  fi
+  local runners
+  runners=$(GH_TOKEN=$token gh api --paginate "repos/${GITHUB_REPOSITORY}/actions/runners")
+  jq -es --arg name "$name" \
+    '[.[].runners[]? | select(.status == "online" and .name == $name)] | length > 0' \
+    <<< "$runners" | grep -qx true
 }
 
 # Every start path goes through here. A VM that is not spot is never started, and nothing is created as STANDARD.
@@ -57,6 +69,9 @@ start_spot() {
 
 wait_online() {
   local deadline=$((SECONDS + ${WAIT_SECONDS:-180}))
+  if [[ -n ${START_DEADLINE:-} && $START_DEADLINE -lt $deadline ]]; then
+    deadline=$START_DEADLINE
+  fi
   while ((SECONDS < deadline)); do
     if online_runner; then
       return 0
@@ -64,6 +79,25 @@ wait_online() {
     sleep "${WAIT_SLEEP:-5}"
   done
   online_runner
+}
+
+wait_named() {
+  local instance deadline=$((SECONDS + ${WAIT_SECONDS:-180}))
+  while read -r instance; do
+    [[ -z $instance ]] && continue
+    local ready=false
+    while ((SECONDS < deadline)); do
+      if online_named "$instance"; then
+        ready=true
+        break
+      fi
+      sleep "${WAIT_SLEEP:-5}"
+    done
+    if [[ $ready != true ]] && ! online_named "$instance"; then
+      echo "::error::Runner ${instance} did not come online."
+      return 1
+    fi
+  done <<< "$RUNNER_INSTANCES"
 }
 
 start_one() {
@@ -76,8 +110,12 @@ start_one() {
   printf '%s\n' "$CLOUD_CREDENTIALS" > "$key"
   gcloud auth activate-service-account --key-file="$key" >/dev/null
   rm -f "$key"
+  START_DEADLINE=$((SECONDS + ${START_DEADLINE_SECONDS:-720}))
   while read -r instance; do
     [[ -z $instance ]] && continue
+    if ((SECONDS >= START_DEADLINE)); then
+      return 1
+    fi
     if start_spot "$instance" && wait_online; then
       return 0
     fi

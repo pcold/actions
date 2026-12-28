@@ -40,11 +40,18 @@ permissions: {}
 jobs:
   pick-runner:
     name: pick a runner
-    if: inputs.self-hosted
+    if: >-
+      inputs.self-hosted && github.event_name != 'pull_request_target' &&
+      !(github.event_name == 'pull_request' && github.event.action == 'edited')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: read
+    concurrency:
+      group: >-
+        gradle-ci-${{ github.workflow }}-${{ inputs.check-name }}-${{
+        github.event.pull_request.number || github.ref }}-pick
+      cancel-in-progress: true
     outputs:
       label: ${{ steps.pick.outputs.label }}
       reason: ${{ steps.pick.outputs.reason }}
@@ -68,14 +75,16 @@ jobs:
           RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
           CLOUD_CREDENTIALS: ${{ secrets.CLOUD_CREDENTIALS }}
           REPO_VISIBILITY: ${{ github.event.repository.visibility }}
-          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          HEAD_REPOSITORY: >-
+            ${{ github.event.pull_request && (github.event.pull_request.head.repo.full_name || 'unknown') ||
+            github.repository }}
         run: bash .pcold-actions/gradle-ci/pick-runner.sh
 
   gradle:
     name: *check-name
     needs: pick-runner
-    # A skipped pick-runner is the default caller. A failed one must not run Gradle on an empty label.
-    if: ${{ !cancelled() && (needs.pick-runner.result == 'success' || needs.pick-runner.result == 'skipped') }}
+    # always(): a skipped required check counts as passed. A cancelled pick from a newer run must not enter this group.
+    if: ${{ always() && (needs.pick-runner.result != 'cancelled' || cancelled()) }}
     runs-on: ${{ needs.pick-runner.outputs.label || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
@@ -88,6 +97,9 @@ jobs:
         github.event_name == 'pull_request' && github.event.action == 'edited' && '-edited' || '' }}
       cancel-in-progress: true
     steps:
+      - name: Fail a cancelled run
+        if: cancelled()
+        run: exit 1
       # On pull_request this is the merge commit, so HEAD^1 is the base and HEAD^1..HEAD the whole pull request.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

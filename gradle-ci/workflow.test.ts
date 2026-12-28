@@ -13,7 +13,7 @@ import type { Files, Repository } from '../claude-review/src/fixtures.ts';
 const workflow = readYaml('../../.github/workflows/gradle-ci.yml');
 const { gradle } = workflow.jobs;
 const steps: readonly any[] = gradle.steps;
-const [checkout] = steps;
+const checkout = steps.find(({ uses }) => uses?.startsWith('actions/checkout@'));
 const decideStep = steps.find(({ id }) => id === 'decide');
 const markerStep = steps.find(({ id }) => id === 'marker');
 const gradlewStep = steps.find(({ run }) => run?.includes('./gradlew'));
@@ -33,7 +33,13 @@ interface Context {
 function evaluate(expression: string, context: Context): unknown {
   const at = (path: string): unknown => path.split('.').reduce((value: any, key) => value?.[key], context) ?? null;
   const script = expression.replaceAll(/\b(github|inputs|runner|steps|needs)(\.[\w-]+)+/g, (path) => `at('${path}')`);
-  return new Function('at', 'inputs', 'toJSON', `return ${script}`)(at, context.inputs, JSON.stringify);
+  return new Function('at', 'inputs', 'toJSON', 'cancelled', 'always', `return ${script}`)(
+    at,
+    context.inputs,
+    JSON.stringify,
+    () => false,
+    () => true,
+  );
 }
 
 function render(template: unknown, context: Context): string {
@@ -263,7 +269,7 @@ test('a skip runs neither Java, Gradle nor its setup, and only a push looks for 
 test('a failure stops the job before the marker, because no step hides it or runs after it', () => {
   for (const holder of [gradle, ...steps]) {
     assert.equal(holder['continue-on-error'], undefined);
-    if (holder !== gradle) {
+    if (holder !== gradle && holder.if !== 'cancelled()') {
       assert.doesNotMatch(String(holder.if), /\b(always|failure|cancelled)\(/);
     }
   }
@@ -414,7 +420,7 @@ test('the Java version, the cache provider and the timeout come from the caller'
 test('the default caller still runs Gradle on ubuntu-latest under the same check name', () => {
   const pick = workflow.jobs['pick-runner'];
   assert.equal(workflow.on.workflow_call.inputs['self-hosted'].default, false);
-  assert.equal(pick.if, 'inputs.self-hosted');
+  assert.match(String(pick.if), /inputs\.self-hosted/);
   const skipped = {
     github: pull(),
     inputs: inputsWith(),
@@ -423,6 +429,12 @@ test('the default caller still runs Gradle on ubuntu-latest under the same check
   assert.equal(render(gradle['runs-on'], skipped), 'ubuntu-latest');
   assert.equal(render(gradle.name, skipped), 'gradle check');
   assert.equal(gradle.needs, 'pick-runner');
+  const gradleIf = String(gradle.if).replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+  assert.equal(evaluate(gradleIf, skipped), true);
+  for (const result of ['failure', 'cancelled'] as const) {
+    const context = { ...skipped, needs: { 'pick-runner': { result, outputs: {} } } };
+    assert.equal(evaluate(gradleIf, context), result === 'failure');
+  }
   const fixture = readYaml('../../.github/workflows/gradle-ci-test.yml').jobs.fixture;
   assert.equal(fixture.with['self-hosted'], undefined);
   assert.equal(fixture.with['java-version'], '21');

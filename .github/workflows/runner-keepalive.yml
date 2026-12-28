@@ -1,7 +1,7 @@
 name: Runner keepalive
 
 # GitHub deletes a self-hosted runner that has not connected for 14 days. This starts every stopped spot host
-# so a later pick-runner can find it. A red run means a runner did not come online.
+# so a later pick-runner can find it. A red run means a listed runner, named like its instance, did not come online.
 
 on:
   workflow_call:

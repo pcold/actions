@@ -24,7 +24,11 @@ rm -f "$key"
 failed=0
 while read -r instance; do
   [[ -z $instance ]] && continue
-  json=$(gcloud compute instances describe "$instance" --project "$CLOUD_PROJECT" --zone "$CLOUD_ZONE" --format=json)
+  if ! json=$(gcloud compute instances describe "$instance" --project "$CLOUD_PROJECT" --zone "$CLOUD_ZONE" --format=json); then
+    echo "::error::Could not describe ${instance}."
+    failed=1
+    continue
+  fi
   model=$(jq -r '.scheduling.provisioningModel // empty' <<< "$json")
   preemptible=$(jq -r '.scheduling.preemptible // false' <<< "$json")
   if [[ $model != SPOT && $preemptible != true ]]; then
@@ -42,8 +46,8 @@ while read -r instance; do
   fi
 done <<< "$RUNNER_INSTANCES"
 
-if ! wait_online; then
-  echo "::error::A runner did not come online. GitHub may have deleted its registration."
+if ! wait_named; then
+  echo "::error::A listed runner did not come online. GitHub may have deleted its registration."
   failed=1
 fi
 

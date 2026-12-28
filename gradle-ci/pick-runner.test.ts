@@ -40,10 +40,10 @@ function writeMock(directory: string, name: string, body: string): void {
   chmodSync(path, 0o755);
 }
 
-function runnersJson(online: boolean): string {
+function runnersJson(online: boolean, name = 'runner-a'): string {
   const status = online ? 'online' : 'offline';
   return JSON.stringify({
-    runners: [{ status, labels: [{ name: 'self-hosted' }, { name: 'linux' }] }],
+    runners: [{ name, status, labels: [{ name: 'self-hosted' }, { name: 'linux' }] }],
   });
 }
 
@@ -162,6 +162,63 @@ test('opting in with none online starts a spot instance', (context) => {
   assert.doesNotMatch(result.gcloud, /STANDARD/);
 });
 
+test('a fork pull request goes hosted even when a runner is online', (context) => {
+  const result = runPick(context, { selfHosted: 'true', online: true, head: 'fork/repo' });
+  assert.equal(result.status, 0, result.log);
+  assert.equal(result.label, 'ubuntu-latest');
+  assert.match(result.reason ?? '', /fork pull request/);
+  assert.equal(result.gcloud, '');
+});
+
+test('HEAD_REPOSITORY is unknown when a fork was deleted, and the repository on a push', () => {
+  const expression =
+    "github.event.pull_request && (github.event.pull_request.head.repo.full_name || 'unknown') || github.repository";
+  const render = (github: any): string => {
+    const at = (path: string): unknown => path.split('.').reduce((value: any, key) => value?.[key], { github }) ?? null;
+    const script = expression.replaceAll(/\bgithub(\.[\w-]+)+/g, (path) => `at('${path}')`);
+    return String(new Function('at', `return ${script}`)(at) ?? '');
+  };
+  assert.equal(render({ repository: 'owner/repo', event: { pull_request: { head: { repo: { full_name: 'fork/repo' } } } } }), 'fork/repo');
+  assert.equal(render({ repository: 'owner/repo', event: { pull_request: { head: { repo: null } } } }), 'unknown');
+  assert.equal(render({ repository: 'owner/repo', event: {} }), 'owner/repo');
+});
+
+test('an online runner on the first of two pages still counts', (context) => {
+  const directory = temporaryDirectory(context);
+  const bin = join(directory, 'bin');
+  mkdirSync(bin);
+  writeMock(
+    bin,
+    'gh',
+    `
+      if [[ $* == *'/actions/runners'* ]]; then
+        printf '%s\\n' ${JSON.stringify(runnersJson(true))}
+        printf '%s\\n' ${JSON.stringify(runnersJson(false, 'runner-b'))}
+        exit 0
+      fi
+      printf '%s\\n' '{"visibility":"private"}'
+    `,
+  );
+  const output = join(directory, 'output');
+  writeFileSync(output, '');
+  const { status, stdout, stderr } = spawnSync('bash', [SCRIPT], {
+    cwd: directory,
+    env: {
+      PATH: `${bin}${delimiter}${process.env.PATH}`,
+      GITHUB_OUTPUT: output,
+      GITHUB_REPOSITORY: 'owner/repo',
+      SELF_HOSTED: 'true',
+      SELF_HOSTED_LABEL: 'self-hosted',
+      RUNNER_STATUS_TOKEN: 'token',
+      REPO_VISIBILITY: 'private',
+      HEAD_REPOSITORY: 'owner/repo',
+    },
+    encoding: 'utf8',
+  });
+  assert.equal(status, 0, stdout + stderr);
+  assert.match(readFileSync(output, 'utf8'), /^label=self-hosted$/m);
+});
+
 test('a public repository goes hosted no matter what', (context) => {
   for (const pick of [
     { selfHosted: 'true', visibility: 'public', online: true },
@@ -221,7 +278,7 @@ test('keepalive starts only spot instances and skips a public repository', (cont
     'gh',
     `
       if [[ $* == *'/actions/runners'* ]]; then
-        printf '%s\\n' ${JSON.stringify(runnersJson(true))}
+        printf '%s\\n' ${JSON.stringify(runnersJson(true, 'runner-a'))}
         exit 0
       fi
       printf '%s\\n' '{"visibility":"private"}'
