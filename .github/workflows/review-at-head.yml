@@ -1,0 +1,61 @@
+name: Review at head
+
+on:
+  workflow_call:
+    inputs:
+      high-risk-paths:
+        type: string
+        default: |
+          **/migration/**
+          **/migrations/**
+          **/auth/**
+          **/authentication/**
+          **/authorization/**
+          **/crypto/**
+          **/security/**
+          **/*.tf
+          .github/actions/**
+          .github/workflows/**
+      high-risk-content: { type: string, default: '' }
+      high-risk-changed-files: { type: string, default: '50' }
+      high-risk-changed-lines: { type: string, default: '1000' }
+
+permissions: {}
+
+jobs:
+  head-review:
+    name: Review at head
+    # A cancelled run would skip the job, and a skipped check counts as passed.
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          path: pull-request
+          persist-credentials: false
+      - name: Check out the action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .claude-review-action
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Require a review at the head
+        working-directory: pull-request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          INPUTS: ${{ toJSON(inputs) }}
+        run: node "$GITHUB_WORKSPACE/.claude-review-action/claude-review/src/gate.ts"

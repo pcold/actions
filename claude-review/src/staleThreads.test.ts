@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 
-import { runWithoutPackages } from './fixtures.ts';
+import { recordLine, runWithoutPackages } from './fixtures.ts';
 import type { EntryRun } from './fixtures.ts';
 import { staleThreads } from './staleThreads.ts';
 import type { Thread } from './staleThreads.ts';
@@ -65,54 +65,74 @@ case "$*" in
   *--paginate*'after: $endCursor'* | *'after: $endCursor'*--paginate*) jq -r "\${@: -1}" page1 page2 ;;
   *graphql*) jq -r "\${@: -1}" page1 ;;
   'api repos/o/r/pulls/7 '*) jq -r "\${@: -1}" pull ;;
+  'api repos/o/r/issues/7/comments'*) jq -r "\${@: -1}" comments ;;
   *) exit 1 ;;
 esac
 `;
 
-function runResolve(context: TestContext, environment: object, files: Record<string, unknown> = {}): EntryRun {
+function summaryWith(record: string): readonly object[] {
+  return [{ id: 1, user: { login: 'github-actions[bot]' }, body: `<!-- claude-review -->\n${record}\nDone.` }];
+}
+
+function runResolve(context: TestContext, files: Record<string, unknown> = {}, environment: object = {}): EntryRun {
   return runWithoutPackages(context, 'resolve.ts', {
     gh: GH,
     files: {
       page1: page(node('T1'), node('T2', { logins: [BOT, 'someone'] }), node('T3', { path: 'src/standing.ts' })),
       page2: page(node('T4', { openedOn: head }), node('T5'), node('T6', { logins: [BOT, null] })),
       pull: { base: { sha: earlier }, head: { sha: head } },
+      comments: summaryWith(recordLine(head, earlier, ['src/standing.ts'])),
       ...files,
     },
-    environment: { HEAD_SHA: head, STANDING_PATHS: '["src/standing.ts"]', ...environment },
+    environment: { HEAD_SHA: head, ...environment },
   });
 }
 
 test('the resolver resolves every stale thread, on any page, and counts them', (context) => {
-  assert.deepEqual(runResolve(context, {}), {
+  assert.deepEqual(runResolve(context), {
     status: 0,
     output: 'Stale review threads resolved: 2\n',
     log: 'id=T1\nid=T5\n',
   });
 });
 
-test('the resolver resolves nothing once the pull request has moved past its head', (context) => {
-  const { status, output, log } = runResolve(context, {}, { pull: { base: { sha: earlier }, head: { sha: earlier } } });
-  assert.deepEqual([status, output, log], [0, 'Stale review threads resolved: 0\n', '']);
-});
+const PAST = { base: { sha: earlier }, head: { sha: earlier } };
+const NO_RECORD = 'no completed review is recorded';
+const MOVED_ON = `the head is now ${earlier}, not ${head}`;
+const UNRESOLVED: Record<string, { readonly files: Record<string, unknown>; readonly reason: string }> = {
+  'the pull request has moved past its head': { files: { pull: PAST }, reason: MOVED_ON },
+  'a push lands while it lists the threads': { files: { pushed: PAST }, reason: MOVED_ON },
+  'the last completed review covers an earlier head': {
+    files: { comments: summaryWith(recordLine(earlier, earlier)) },
+    reason: `the last completed review covers ${earlier}, not ${head}`,
+  },
+  'there is no summary': { files: { comments: [] }, reason: NO_RECORD },
+  'no review has completed': { files: { comments: summaryWith('**Review running**') }, reason: NO_RECORD },
+  'the record has no readable list of standing paths': {
+    files: { comments: summaryWith(recordLine(head, earlier, 'src/standing.ts')) },
+    reason: NO_RECORD,
+  },
+};
 
-test('a push while the resolver lists the threads leaves them all open', (context) => {
-  const pushed = { base: { sha: earlier }, head: { sha: earlier } };
-  const { status, output, log } = runResolve(context, {}, { pushed });
-  assert.deepEqual([status, output, log], [0, 'Stale review threads resolved: 0\n', '']);
-});
+for (const [state, { files, reason }] of Object.entries(UNRESOLVED)) {
+  test(`the resolver resolves nothing and says why when ${state}`, (context) => {
+    const output = `Stale review threads resolved: none, as ${reason}\n`;
+    assert.deepEqual(runResolve(context, files), { status: 0, output, log: '' });
+  });
+}
 
 const WARNING = /^::warning title=Review threads left open::.+\n$/;
 
-test('without a readable list of standing paths the resolver resolves nothing, and warns', (context) => {
-  for (const STANDING_PATHS of [undefined, '', '***', '{}', 'null', '"src/a.ts"', '[1]']) {
-    const { status, output, log } = runResolve(context, { STANDING_PATHS });
-    assert.deepEqual([status, log], [0, ''], String(STANDING_PATHS));
+test('a missing variable is a one-line warning, never a failed job', (context) => {
+  for (const environment of [{ HEAD_SHA: '' }, { PR_NUMBER: '' }]) {
+    const { status, output, log } = runResolve(context, {}, environment);
+    assert.deepEqual([status, log], [0, '']);
     assert.match(output, WARNING);
   }
 });
 
 test('a call GitHub refuses is a one-line warning, never a failed job', (context) => {
-  const { status, output, log } = runResolve(context, {}, { refused: 'gh: 100% refused' });
+  const { status, output, log } = runResolve(context, { refused: 'gh: 100% refused' });
   assert.deepEqual([status, log], [0, '']);
   const annotation = output.split('\n').find((line) => line.startsWith('::'));
   assert.match(`${annotation}\n`, WARNING);

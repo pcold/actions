@@ -1,11 +1,11 @@
-import type { ReviewedHead } from './review.ts';
+import type { CompletedReview } from './review.ts';
 
 export interface HeadReviewInput {
   readonly checkedOut: string;
   readonly currentHead: string;
   readonly forkPoint: string;
   readonly reasons: readonly string[];
-  readonly readLastReview: () => ReviewedHead | undefined;
+  readonly readLastReview: () => Omit<CompletedReview, 'standingPaths'> | undefined;
 }
 
 export interface HeadReview {

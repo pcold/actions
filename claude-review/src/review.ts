@@ -99,11 +99,13 @@ export function reviewOptions(environment: NodeJS.ProcessEnv, model: string): Op
 // PR watchers outside this action find the summary by this marker.
 const SUMMARY_MARKER = '<!-- claude-review -->';
 // GitHub's editor saves CRLF.
-const RECORD = /^<!-- claude-review -->\r?\n<!-- claude-review-head: ([0-9a-f]{40}) ([0-9a-f]{40}) -->\r?\n/;
+const RECORD = /^<!-- claude-review -->\r?\n<!-- claude-review-head: ([0-9a-f]{40}) ([0-9a-f]{40}) ([\w+/=]+) -->\r?\n/;
 
-export interface ReviewedHead {
+export interface CompletedReview {
   readonly head: string;
   readonly forkPoint: string;
+  /** The files with an earlier finding that still stands. */
+  readonly standingPaths: readonly string[];
 }
 
 function gh(path: string, flags: readonly string[], payload?: object): string {
@@ -146,19 +148,35 @@ function findSummary(pull: string): Summary | undefined {
   return first ? JSON.parse(first) : undefined;
 }
 
-function recordIn(summary: Summary | undefined): ReviewedHead | undefined {
-  const [, head, forkPoint] = RECORD.exec(summary?.body ?? '') ?? [];
-  return head && forkPoint ? { head, forkPoint } : undefined;
+/** In base64, so that no path can close the comment or show a PR watcher a verdict. */
+function recordOf({ head, forkPoint, standingPaths }: CompletedReview): string {
+  const encoded = Buffer.from(JSON.stringify(standingPaths)).toString('base64');
+  return `<!-- claude-review-head: ${head} ${forkPoint} ${encoded} -->`;
 }
 
-export function reviewedHead(pull: string): ReviewedHead | undefined {
+/** Never throws: anyone who may edit the comment can break its record, and every review reads it. */
+function recordIn(summary: Summary | undefined): CompletedReview | undefined {
+  const [, head, forkPoint, encoded] = RECORD.exec(summary?.body ?? '') ?? [];
+  if (!head || !forkPoint || !encoded) {
+    return undefined;
+  }
+  try {
+    const paths: unknown = JSON.parse(Buffer.from(encoded, 'base64').toString());
+    const valid = Array.isArray(paths) && paths.every((path) => typeof path === 'string');
+    return valid ? { head, forkPoint, standingPaths: paths } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function lastCompletedReview(pull: string): CompletedReview | undefined {
   return recordIn(findSummary(pull));
 }
 
-export function upsertSummary(pull: string, summary: string, reviewed?: ReviewedHead): void {
+export function upsertSummary(pull: string, summary: string, completed?: CompletedReview): void {
   const existing = findSummary(pull);
-  const covered = reviewed ?? recordIn(existing);
-  const record = covered ? [`<!-- claude-review-head: ${covered.head} ${covered.forkPoint} -->`] : [];
+  const last = completed ?? recordIn(existing);
+  const record = last ? [recordOf(last)] : [];
   const [path, method] = existing ? [`issues/comments/${existing.id}`, 'PATCH'] : [`issues/${pull}/comments`, 'POST'];
   gh(path, ['--method', method], { body: [SUMMARY_MARKER, ...record, summary].join('\n') });
 }

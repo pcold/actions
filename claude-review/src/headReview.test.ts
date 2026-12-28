@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 
-import { defaultInputs, repository, runWithoutPackages } from './fixtures.ts';
+import { defaultInputs, recordLine, repository, runWithoutPackages } from './fixtures.ts';
 import type { EntryRun } from './fixtures.ts';
 import { judgeHead } from './headReview.ts';
 import type { HeadReview, HeadReviewInput } from './headReview.ts';
@@ -79,7 +79,7 @@ function runGate(context: TestContext, { added, inputs = {}, record, movedTo }: 
   const fork = commit({ 'a.ts': 'x\n' });
   const HEAD_SHA = commit({ [added]: 'x\n' });
   const base = git('commit-tree', `${fork}^{tree}`, '-p', fork, '-m', 'Later');
-  const body = `<!-- claude-review -->\n<!-- claude-review-head: ${record?.(HEAD_SHA, fork)} -->\nDone.`;
+  const body = `<!-- claude-review -->\n${record?.(HEAD_SHA, fork)}\nDone.`;
   return runWithoutPackages(context, 'gate.ts', {
     gh: GH,
     files: {
@@ -97,9 +97,9 @@ test('the gate fails a high-risk pull request with one annotation until its head
   assert.equal(held.status, 1, held.output);
   assert.match(held.output, /^::error title=No review at head::No completed review.+\n$/);
   assert.ok(held.output.includes('%0A- "src/auth/100%25.ts" matches **/auth/**'), held.output);
-  const passed = runGate(context, { added, record: (head, fork) => `${head} ${fork}` });
+  const passed = runGate(context, { added, record: (head, fork) => recordLine(head, fork, [added]) });
   assert.equal(passed.status, 0, passed.output);
-  const stale = runGate(context, { added, record: (_, fork) => `${fork} ${fork}` });
+  const stale = runGate(context, { added, record: (_, fork) => recordLine(fork, fork) });
   assert.equal(stale.status, 1, stale.output);
 });
 

@@ -11,7 +11,7 @@ import { readYaml } from './fixtures.ts';
 const GITHUB_DIRECTORY = join(import.meta.dirname, '../../.github');
 const action = readYaml('../action.yml');
 const workflow = readYaml('../../.github/workflows/claude-review.yml');
-const { review, 'head-review': gate, 'resolve-threads': resolver } = workflow.jobs;
+const { review } = workflow.jobs;
 const steps: readonly any[] = review.steps;
 const reviewStep = steps.find(({ uses }) => uses?.startsWith('./'));
 const labelStep = steps.find(({ run }) => run?.includes('labels/re-review'));
@@ -32,77 +32,96 @@ test("the workflow takes the action's inputs, with their defaults, and passes ea
   });
 });
 
-test('the checks that callers may require keep their fixed names', () => {
-  const names = Object.entries<any>(workflow.jobs).map(([id, { name, strategy }]) => [id, name, strategy]);
-  assert.deepEqual(names, [
-    ['review', 'Claude review', undefined],
-    ['head-review', 'Review at head', undefined],
-    ['resolve-threads', 'Resolve stale threads', undefined],
-  ]);
+test('the check that callers require keeps one fixed name', () => {
+  assert.deepEqual(Object.keys(workflow.jobs), ['review']);
+  assert.equal(review.name, 'Claude review');
+  assert.equal(review.strategy, undefined);
 });
 
-test('only the resolver may write contents, and only the review may mint an identity token', () => {
+test('the job may write to the pull request and mint an identity token, and nothing more', () => {
   assert.deepEqual(workflow.permissions, {});
   assert.deepEqual(review.permissions, { contents: 'read', 'pull-requests': 'write', 'id-token': 'write' });
+});
+
+const atHead = readYaml('../../.github/workflows/review-at-head.yml');
+const staleThreads = readYaml('../../.github/workflows/resolve-stale-threads.yml');
+const { 'head-review': gate } = atHead.jobs;
+const { 'resolve-threads': resolver } = staleThreads.jobs;
+
+test('the gate and the resolver are workflows of one job each, whose checks keep their fixed names', () => {
+  assert.deepEqual(Object.keys(atHead.jobs), ['head-review']);
+  assert.deepEqual([gate.name, gate.strategy], ['Review at head', undefined]);
+  assert.deepEqual(Object.keys(staleThreads.jobs), ['resolve-threads']);
+  assert.deepEqual([resolver.name, resolver.strategy], ['Resolve stale threads', undefined]);
+});
+
+test('the gate may only read, and only the resolver may write contents', () => {
+  assert.deepEqual([atHead.permissions, staleThreads.permissions], [{}, {}]);
   assert.deepEqual(gate.permissions, { contents: 'read', 'pull-requests': 'read' });
   assert.deepEqual(resolver.permissions, { contents: 'write', 'pull-requests': 'write' });
 });
 
-test('the gate judges every event after its review, and the resolver runs only after a review that succeeded', () => {
-  assert.deepEqual([gate.needs, gate.if], ['review', 'always()']);
-  assert.deepEqual([resolver.needs, resolver.if], ['review', undefined]);
-  // A skipped job may still enter its group, and cancel a run that matters.
-  assert.deepEqual([gate.concurrency, resolver.concurrency], [undefined, undefined]);
+test('the gate judges even a cancelled run, and no other run cancels it or the resolver', () => {
+  assert.deepEqual([gate.if, gate.needs], ['always()', undefined]);
+  for (const holder of [atHead, gate, staleThreads, resolver]) {
+    assert.equal(holder.concurrency, undefined);
+  }
 });
 
-const PULL = '${{ github.event.pull_request.head.sha }}';
-const OWN = '${{ job.workflow_sha }}';
+test("the gate takes the action's high-risk inputs, all optional and with their defaults, and nothing else", () => {
+  const highRisk = Object.entries<any>(action.inputs).filter(([name]) => name.startsWith('high-risk-'));
+  const inputs = highRisk
+    .filter(([name]) => name !== 'high-risk-model')
+    .map(([name, input]) => [name, { type: 'string', default: input.default }]);
+  assert.equal(inputs.length, 4);
+  assert.deepEqual(atHead.on, { workflow_call: { inputs: Object.fromEntries(inputs) } });
+  assert.equal(staleThreads.on, 'workflow_call');
+});
 
-function checkoutsOf(job: any): readonly any[] {
-  return job.steps.filter(({ uses }: any) => uses?.startsWith('actions/checkout@')).map((step: any) => step.with);
+const PULL_REQUEST = {
+  GH_TOKEN: '${{ github.token }}',
+  PR_NUMBER: '${{ github.event.pull_request.number }}',
+  HEAD_SHA: '${{ github.event.pull_request.head.sha }}',
+};
+const OWN_CHECKOUT = {
+  repository: '${{ job.workflow_repository }}',
+  ref: '${{ job.workflow_sha }}',
+  path: '.claude-review-action',
+  'persist-credentials': false,
+};
+
+function stepsOf(job: any): object {
+  const using = (name: string): any[] =>
+    job.steps.filter(({ uses }: any) => uses?.startsWith(`${name}@`)).map((step: any) => step.with);
+  const rest = job.steps.filter(({ uses }: any) => !/^actions\/(checkout|setup-node)@/.test(uses ?? ''));
+  return {
+    checkouts: using('actions/checkout'),
+    node: using('actions/setup-node'),
+    rest: rest.map(({ name: _name, ...step }: any) => step),
+  };
 }
 
-test('the resolver checks out the action alone, and the gate the pull request beside it', () => {
-  assert.deepEqual(
-    checkoutsOf(resolver).map(({ ref }) => ref),
-    [OWN],
-  );
-  const [pull, own, ...more] = checkoutsOf(gate);
-  assert.deepEqual(more, []);
-  assert.deepEqual([pull.ref, pull['fetch-depth'], own.ref], [PULL, 0, OWN]);
-  const step = gate.steps.at(-1);
-  assert.equal(step['working-directory'], pull.path);
-  assert.equal(step.run, `node "$GITHUB_WORKSPACE/${own.path}/claude-review/src/gate.ts"`);
-  assert.equal(resolver.steps.at(-1).run, `node ${checkoutsOf(resolver)[0].path}/claude-review/src/resolve.ts`);
+test('the gate runs the action from its own commit in a checkout of the pull request, and installs nothing', () => {
+  const pull = { ref: PULL_REQUEST.HEAD_SHA, 'fetch-depth': 0, path: 'pull-request', 'persist-credentials': false };
+  assert.deepEqual(stepsOf(gate), {
+    checkouts: [pull, OWN_CHECKOUT],
+    node: [{ 'node-version': '24', 'package-manager-cache': false }],
+    rest: [
+      {
+        'working-directory': 'pull-request',
+        env: { ...PULL_REQUEST, INPUTS: '${{ toJSON(inputs) }}' },
+        run: 'node "$GITHUB_WORKSPACE/.claude-review-action/claude-review/src/gate.ts"',
+      },
+    ],
+  });
 });
 
-test('no checkout keeps a token', () => {
-  for (const job of Object.values(workflow.jobs)) {
-    for (const checkout of checkoutsOf(job)) {
-      assert.equal(checkout['persist-credentials'], false);
-    }
-  }
-});
-
-test('the gate and the resolver install no package and use no other action', () => {
-  for (const { steps } of [gate, resolver]) {
-    const used = steps.flatMap(({ uses }: any) => (uses ? [uses.split('@')[0]] : []));
-    assert.deepEqual([...new Set(used)], ['actions/checkout', 'actions/setup-node']);
-    assert.equal(steps.filter(({ run }: any) => run).length, 1);
-  }
-});
-
-test("the gate gets the caller's inputs", () => {
-  assert.equal(gate.steps.at(-1).env.INPUTS, '${{ toJSON(inputs) }}');
-});
-
-test('the files with a standing finding reach the resolver from the review, through its environment', () => {
-  const output = '${{ steps.review.outputs.standing-paths }}';
-  assert.equal(action.outputs['standing-paths'].value, output);
-  assert.match(action.runs.steps.find(({ id }: any) => id === 'review').run, /src\/main\.ts/);
-  assert.equal(reviewStep.id, 'review');
-  assert.equal(review.outputs['standing-paths'], output);
-  assert.equal(resolver.steps.at(-1).env.STANDING_PATHS, '${{ needs.review.outputs.standing-paths }}');
+test('the resolver runs the action from its own commit, never checks out the pull request and installs nothing', () => {
+  assert.deepEqual(stepsOf(resolver), {
+    checkouts: [OWN_CHECKOUT],
+    node: [{ 'node-version': '24', 'package-manager-cache': false }],
+    rest: [{ env: PULL_REQUEST, run: 'node .claude-review-action/claude-review/src/resolve.ts' }],
+  });
 });
 
 interface Trigger {
@@ -141,7 +160,7 @@ test('opening, reopening or the label starts a review, which only another review
   }
 });
 
-test("the review runs the action from the workflow's own commit, checked out after the PR", () => {
+test("the action runs from the workflow's own commit, checked out after the PR, and no checkout keeps a token", () => {
   const [pull, own, ...more] = steps.filter(({ uses }) => uses?.startsWith('actions/checkout@'));
   assert.deepEqual(more, []);
   assert.equal(pull.with.ref, '${{ github.event.pull_request.head.sha }}');
@@ -150,6 +169,9 @@ test("the review runs the action from the workflow's own commit, checked out aft
   assert.equal(own.with.repository, '${{ job.workflow_repository }}');
   assert.equal(own.with.ref, '${{ job.workflow_sha }}');
   assert.equal(reviewStep.uses, `./${own.with.path}/claude-review`);
+  for (const checkout of [pull, own]) {
+    assert.equal(checkout.with['persist-credentials'], false);
+  }
 });
 
 test('the workflow never names an API key', () => {

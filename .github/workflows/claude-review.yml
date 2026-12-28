@@ -59,8 +59,6 @@ jobs:
       contents: read
       pull-requests: write
       id-token: write # For review-auth api only.
-    outputs:
-      standing-paths: ${{ steps.review.outputs.standing-paths }}
     steps:
       - name: Check out the pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,7 +80,6 @@ jobs:
           # The pull request's package.json must not choose a cache.
           package-manager-cache: false
       - name: Review
-        id: review
         uses: ./.claude-review-action/claude-review
         with:
           contract: ${{ inputs.contract }}
@@ -114,70 +111,3 @@ jobs:
             echo "$error" >&2
             exit 1
           fi
-
-  head-review:
-    name: Review at head
-    # always(), because a skipped check counts as passed.
-    needs: review
-    if: always()
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: read
-      pull-requests: read
-    steps:
-      - name: Check out the pull request
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event.pull_request.head.sha }}
-          fetch-depth: 0
-          path: pull-request
-          persist-credentials: false
-      - name: Check out the action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .claude-review-action
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - name: Require a review at the head
-        working-directory: pull-request
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          INPUTS: ${{ toJSON(inputs) }}
-        run: node "$GITHUB_WORKSPACE/.claude-review-action/claude-review/src/gate.ts"
-
-  # Resolving a thread takes contents: write, so this job never holds the agent, the pull request or an npm package.
-  resolve-threads:
-    name: Resolve stale threads
-    needs: review
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: write
-      pull-requests: write
-    steps:
-      - name: Check out the action
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: ${{ job.workflow_repository }}
-          ref: ${{ job.workflow_sha }}
-          path: .claude-review-action
-          persist-credentials: false
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        with:
-          node-version: '24'
-          package-manager-cache: false
-      - name: Resolve the threads the review left behind
-        env:
-          GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          STANDING_PATHS: ${{ needs.review.outputs.standing-paths }}
-        run: node .claude-review-action/claude-review/src/resolve.ts

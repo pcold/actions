@@ -37,19 +37,13 @@ inputs:
   anthropic-organization-id: { default: '', description: For `api` only }
   anthropic-service-account-id: { default: '', description: For `api` only }
 
-outputs:
-  standing-paths:
-    description: JSON array of the files with an earlier finding that still stands. Set only by a completed review
-    value: ${{ steps.review.outputs.standing-paths }}
-
 runs:
   using: composite
   steps:
     # No lockfile: the SDK is pinned, and it pins its only dependencies, its own native packages.
     - run: npm install --prefix "$GITHUB_ACTION_PATH" --legacy-peer-deps --no-package-lock --ignore-scripts
       shell: bash
-    - id: review
-      run: |
+    - run: |
         {
           jq -r '.pull_request | .title, .body' "$GITHUB_EVENT_PATH"
           git log "$BASE_SHA..$HEAD_SHA"

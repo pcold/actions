@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 
-import { pullTips, SEVERITIES, severityPrefix } from './review.ts';
+import { lastCompletedReview, pullTips, SEVERITIES, severityPrefix } from './review.ts';
 
 export interface Thread {
   readonly id: string;
@@ -66,11 +66,19 @@ function threadsOf(pull: string): readonly Thread[] {
 
 const RESOLVE = 'mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id } } }';
 
-export function resolveStaleThreads(pull: string, head: string, standingPaths: readonly string[]): number {
-  const stale = staleThreads(threadsOf(pull), head, standingPaths);
-  if (pullTips(pull).head !== head) {
-    return 0;
+/** Returns how many it resolved, or why none. */
+export function resolveStaleThreads(pull: string, head: string): string {
+  const last = lastCompletedReview(pull);
+  if (last?.head !== head) {
+    return last
+      ? `none, as the last completed review covers ${last.head}, not ${head}`
+      : 'none, as no completed review is recorded';
+  }
+  const stale = staleThreads(threadsOf(pull), head, last.standingPaths);
+  const { head: currentHead } = pullTips(pull);
+  if (currentHead !== head) {
+    return `none, as the head is now ${currentHead}, not ${head}`;
   }
   stale.forEach(({ id }) => graphql(RESOLVE, '-f', `id=${id}`));
-  return stale.length;
+  return String(stale.length);
 }

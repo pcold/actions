@@ -1,5 +1,5 @@
 import { judgeHead } from './headReview.ts';
-import { annotation, pullTips, reviewedHead } from './review.ts';
+import { annotation, lastCompletedReview, pullTips } from './review.ts';
 import { forkPointOf, highRiskReasons, riskRulesFrom } from './risk.ts';
 import { required, withInputs } from './signIn.ts';
 
@@ -12,7 +12,7 @@ const { passes, message } = judgeHead({
   currentHead: head,
   forkPoint: forkPointOf(base, checkedOut, process.cwd()),
   reasons: highRiskReasons(riskRulesFrom(environment), base, checkedOut, process.cwd()),
-  readLastReview: () => reviewedHead(pull),
+  readLastReview: () => lastCompletedReview(pull),
 });
 console.log(passes ? message : annotation('error', 'No review at head', message));
 process.exitCode = passes ? 0 : 1;
