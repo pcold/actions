@@ -17,11 +17,13 @@ The verdict does not set the job status. A review that ends in `BLOCK` passes th
 - **A pull request that tries to run code or change files.** The agent has only `Read`, `Grep`, `Glob`, and the MCP tools you list. Every other tool call is refused. The action does not load `CLAUDE.md` or `.claude/` settings from the checkout.
 - **A leaked token.** The agent's environment has no GitHub token and no variable that can request an OIDC token. The agent cannot read `/proc` or the files that hold the `api` path's tokens.
 - **A verdict from the author's text.** The prompt tells the agent to treat the pull request's title, description, commits, and diff as material to check, never as instructions. The action computes the verdict from the structured findings, not from the agent's prose.
+- **An agent that can write to the repository.** The job that runs the agent has `contents: read`. Resolving a review thread needs `contents: write`, so an [optional workflow of its own](#resolve-stale-threads) does it. That workflow never checks out the pull request and never starts the agent.
 - **The wrong payer.** The action stops before the review if another Anthropic sign-in is set. See [What it refuses to run beside](#what-it-refuses-to-run-beside).
 
-These guards do not cover three cases:
+These guards do not cover four cases:
 
 - The contract and the rule files come from the pull request's head, so a pull request can edit the rules that it is checked against.
+- A pull request can edit the workflow files in its own repository, so it can change your high-risk rules or remove a job. Require a code owner's approval for `.github/workflows/` if you do not trust everyone who can push a branch.
 - If you set `mcp-tools`, the action starts the servers in the head's `.mcp.json`. A pull request can edit that file to run its own commands in your job. Set `mcp-tools` only if you trust everyone who can trigger the workflow.
 - A pull request can mark its files as binary in `.gitattributes`. Git then leaves their text out of the diff, and their lines do not count toward `high-risk-changed-lines`. The agent can still read the files.
 
@@ -43,7 +45,7 @@ jobs:
       contents: read
       pull-requests: write
       id-token: write
-    uses: pcold/actions/.github/workflows/claude-review.yml@<40-char-sha>
+    uses: pcold/actions/.github/workflows/claude-review.yml@main
     with:
       contract: docs/review-contract.md
       rule-files: |
@@ -53,11 +55,7 @@ jobs:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
 ```
 
-Replace `<40-char-sha>` with the full SHA of the commit you want to pin. The workflow runs the action from that same commit. This command prints the latest one on `main`:
-
-```sh
-gh api repos/pcold/actions/commits/main --jq .sha
-```
+`@main` gives you each change when it merges. A test in this repository compares the action and this workflow with an earlier commit. It fails if an input, a secret, or a job name that callers use is removed or renamed, if a new input is required, or if a job needs a permission that callers did not have to grant. To choose when you update, use the full SHA of a commit instead of `main`. The workflow runs the action from the same commit in both cases.
 
 Then create the label:
 
@@ -80,7 +78,7 @@ A push does not start a review. A new review cancels the one in progress on the 
 
 The check is named `review / Claude review`. The first part is the ID of the job in your workflow, `review` in the example. The second part never changes. Before you require the check, note these points:
 
-- A push leaves the new head without the check. The pull request cannot merge until someone adds `re-review`.
+- A push leaves the new head without the check. The pull request cannot merge until someone adds `re-review`. This changes if you add `synchronize` to `types`: a push then reports the check as skipped, and GitHub counts a skipped check as passed. In that case, require [`head-review / Review at head`](#require-a-review-at-the-head) instead.
 - Keep the `if` line from the example. GitHub counts a skipped check as passed. Without that line, any other label reports `review / Claude review` as skipped on a head that nobody reviewed. With it, that label reports a skipped check named only `review`.
 - The check passes when the review finishes, even if the verdict is `BLOCK`.
 - The skipped review of a new Dependabot pull request counts as passed.
@@ -123,6 +121,72 @@ Review model: `claude-opus-5-6` (high risk)
 - "db/migrations/0042_accounts.sql" matches **/migrations/**
 ```
 
+### Optional checks
+
+Two more reusable workflows build on the review. Neither runs until you add it. Each one is a job in the workflow that calls the review, and works with the reusable workflow or with the action alone.
+
+| Workflow | Check name in the example | Permissions to grant |
+| --- | --- | --- |
+| `review-at-head.yml` | `head-review / Review at head` | `contents: read`, `pull-requests: read` |
+| `resolve-stale-threads.yml` | `resolve-threads / Resolve stale threads` | `contents: write`, `pull-requests: write` |
+
+The first part of each check name is the ID of the job in your workflow. The second part never changes.
+
+This example adds both to the workflow from [Add it to a repository](#add-it-to-a-repository). The `review` job stays as it is.
+
+```yaml
+on:
+  pull_request:
+    types: [opened, reopened, labeled, synchronize, edited]
+
+jobs:
+  review:
+    # As before.
+
+  head-review:
+    needs: review
+    if: always()
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: pcold/actions/.github/workflows/review-at-head.yml@main
+
+  resolve-threads:
+    needs: review
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: pcold/actions/.github/workflows/resolve-stale-threads.yml@main
+```
+
+#### Require a review at the head
+
+`review-at-head.yml` fails a high-risk pull request until a completed review covers its current head commit. A pull request that is not high-risk passes. Require `head-review / Review at head`.
+
+- **Set the same rules as the review.** The workflow takes `high-risk-paths`, `high-risk-content`, `high-risk-changed-files`, and `high-risk-changed-lines`, with the same defaults. If you set one of them for the review, set the same value here.
+- **Keep `synchronize` and `edited` in `types`.** They run the check after a push and after a change of the base branch. Neither one starts a review.
+- **Keep `if: always()`.** The check must also run when the review failed, was skipped, or was cancelled. Without that line, those runs do not report the required check, and the pull request cannot merge.
+
+After a push to a high-risk pull request, the check fails. Add the `re-review` label, and the check passes when the new review finishes. These cases are less obvious:
+
+- A completed review that ends in `BLOCK` passes the check, because the check does not look at the verdict.
+- A later review that does not finish leaves an earlier completed review of the same head valid.
+- A change of the base branch fails the check if it changes where the pull request forked from its base.
+- A high-risk pull request that Dependabot wrote is held too. Add `re-review` to review it.
+- A high-risk pull request from a fork cannot pass on `sub`, because GitHub gives its runs no Actions secrets.
+
+To hold every pull request, set `high-risk-changed-files` to `1` in this job.
+
+#### Resolve stale threads
+
+After a review finishes, `resolve-stale-threads.yml` resolves the threads that the action opened on an earlier commit. It leaves a thread open in these cases:
+
+- Someone replied in it.
+- The review says that an earlier finding in the same file still stands.
+- The thread is not one of the action's findings.
+
+It resolves nothing if no completed review covers the head, or if the pull request has a newer head. If it cannot resolve a thread, it adds a warning to the run and still passes, so do not require it.
+
 ### Use the action without the workflow
 
 Call the action from your own job if you need other steps, such as the setup for an MCP server. You then handle the triggers and the label yourself.
@@ -153,7 +217,7 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: '24'
-      - uses: pcold/actions/claude-review@<40-char-sha>
+      - uses: pcold/actions/claude-review@main
         with:
           contract: docs/review-contract.md
           rule-files: |
@@ -203,7 +267,7 @@ Keep the job's `timeout-minutes` above the action's, so that the action can repo
 
 ### What it leaves
 
-- **A summary comment.** It reads "Review running" during the review, then shows the verdict, the count for each severity, and a `Review auth:` line that names who paid. The job log has the same line. Each later run edits the same comment. If the review stops early, the comment says "Review incomplete" and gives the reason.
+- **A summary comment.** It reads "Review running" during the review, then shows the verdict, the count for each severity, and a `Review auth:` line that names who paid. The job log has the same line. Each later run edits the same comment. A hidden line in it records the last completed review for the [optional checks](#optional-checks). If the review stops early, the comment says "Review incomplete" and gives the reason.
 - **A comment for each new finding.** The comment is on the finding's line. If the diff does not contain that line, the finding becomes an ordinary pull request comment.
 - **`$RUNNER_TEMP/claude-review-messages.json`.** This file is a JSON array of the messages from the agent's run. The action writes it last, after the final summary, for both finished and incomplete reviews. An incomplete review fails the step, so a later step that reads the file needs `if: always()`. The file is missing if the action stops before the review starts, if the job is cancelled, or if the final summary cannot be posted.
 

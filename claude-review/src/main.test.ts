@@ -8,13 +8,14 @@ import { text } from 'node:stream/consumers';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 
-import { defaultInputs, repository } from './fixtures.ts';
+import { defaultInputs, recordLine, repository } from './fixtures.ts';
 
 interface Run {
   readonly status: number | null;
   readonly output: string;
   /** The head's short SHA. */
   readonly head: string;
+  readonly recordOf: (...standingPaths: readonly string[]) => string;
   /** Each comment body the run sent to a `gh` that finds no earlier summary and accepts every write. */
   readonly sent: readonly string[];
 }
@@ -26,8 +27,9 @@ async function runMain(
   environment: object = {},
   added = 'src/a.ts',
 ): Promise<Run> {
-  const { directory, commit } = repository(context);
-  const BASE_SHA = commit({ 'contract.md': 'The contract.' });
+  const { directory, git, commit } = repository(context);
+  const fork = commit({ 'contract.md': 'The contract.' });
+  const BASE_SHA = git('commit-tree', `${fork}^{tree}`, '-p', fork, '-m', 'Later');
   const HEAD_SHA = commit({ [added]: 'x\n' });
   writeFileSync(join(directory, 'sent'), '');
   writeFileSync(
@@ -65,7 +67,13 @@ async function runMain(
   const [status] = await once(run, 'close');
   const bodies = readFileSync(join(directory, 'sent'), 'utf8').split('\n').filter(Boolean);
   const sent = bodies.map((line) => JSON.parse(line).body);
-  return { status, output: chunks.join(''), head: HEAD_SHA.slice(0, 7), sent };
+  return {
+    status,
+    output: chunks.join(''),
+    head: HEAD_SHA.slice(0, 7),
+    recordOf: (...standingPaths) => recordLine(HEAD_SHA, fork, standingPaths),
+    sent,
+  };
 }
 
 interface FakeApi {
@@ -113,20 +121,22 @@ test('a finished review replaces its running notice with the verdict its finding
   const outcome = {
     findings: [
       { path: 'a.ts', line: 3, severity: 'NIT', body: 'New.', posted: false },
-      { path: 'a.ts', line: 9, severity: 'DEFECT', body: 'Still open.', posted: true },
+      { path: 'b.ts', line: 9, severity: 'DEFECT', body: 'Still open.', posted: true },
+      { path: 'b.ts', line: 12, severity: 'NIT', body: 'Still open too.', posted: true },
     ],
     notes: 'All read.',
   };
   const block = { type: 'tool_use', id: 't', name: 'StructuredOutput', input: {} };
   const delta = { type: 'input_json_delta', partial_json: JSON.stringify(outcome) };
   const { environment } = await fakeApi(context, block, delta);
-  const { status, output, head, sent } = await runMain(context, {}, environment);
+  const { status, output, head, recordOf, sent } = await runMain(context, {}, environment);
   assert.equal(status, 0, output);
   const [notice, comment, summary, ...more] = sent;
   assert.equal(notice, running(head));
   assert.equal(comment, '**NIT** New.');
   assert.deepEqual(more, []);
-  assert.ok(summary?.startsWith(`<!-- claude-review -->\nAll read.\n\n**Verdict: BLOCK** at \`${head}\`\n`), summary);
+  const verdict = `All read.\n\n**Verdict: BLOCK** at \`${head}\`\n`;
+  assert.ok(summary?.startsWith(`<!-- claude-review -->\n${recordOf('b.ts')}\n${verdict}`), summary);
   assert.ok(summary?.endsWith(`\n\n${SIGN_IN}`));
   assert.ok(output.includes(SIGN_IN), output);
   assert.doesNotMatch(output, /dummy-token/);
@@ -151,7 +161,7 @@ test('a run that hits its turn cap says so and fails', async (context) => {
   assert.match(sent.at(-1) ?? '', new RegExp(incomplete));
 });
 
-test('a run past its timeout posts itself as incomplete, with the sign-in last, and fails', async (context) => {
+test('a run past its timeout posts itself as incomplete, with no record, and fails', async (context) => {
   const { status, output, head, sent } = await runMain(context, { 'timeout-minutes': '0' });
   assert.equal(status, 1, output);
   const incomplete = `<!-- claude-review -->\n**Review incomplete** at \`${head}\`: it ran past 0 minutes`;

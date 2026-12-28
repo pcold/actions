@@ -50,11 +50,15 @@ function quoted(path: string): string {
   return JSON.stringify(path).replaceAll('##[', '#\\u0023[');
 }
 
+export function forkPointOf(base: string, head: string, cwd: string): string {
+  return execFileSync('git', ['merge-base', base, head], { cwd, encoding: 'utf8' }).trim();
+}
+
 export function highRiskReasons(rules: RiskRules, base: string, head: string, cwd: string): readonly string[] {
   const git = (...args: readonly string[]): string =>
     execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: Infinity });
   const changes = `${base}...${head}`;
-  const fork = git('merge-base', base, head).trim();
+  const fork = forkPointOf(base, head, cwd);
   const ignored = rules.ignored.map((glob) => `:(exclude,glob,icase)${glob}`);
   const within = (glob: string): readonly string[] => ['--', `:(glob,icase)${glob}`, ...ignored];
 

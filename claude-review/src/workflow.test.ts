@@ -43,6 +43,87 @@ test('the job may write to the pull request and mint an identity token, and noth
   assert.deepEqual(review.permissions, { contents: 'read', 'pull-requests': 'write', 'id-token': 'write' });
 });
 
+const atHead = readYaml('../../.github/workflows/review-at-head.yml');
+const staleThreads = readYaml('../../.github/workflows/resolve-stale-threads.yml');
+const { 'head-review': gate } = atHead.jobs;
+const { 'resolve-threads': resolver } = staleThreads.jobs;
+
+test('the gate and the resolver are workflows of one job each, whose checks keep their fixed names', () => {
+  assert.deepEqual(Object.keys(atHead.jobs), ['head-review']);
+  assert.deepEqual([gate.name, gate.strategy], ['Review at head', undefined]);
+  assert.deepEqual(Object.keys(staleThreads.jobs), ['resolve-threads']);
+  assert.deepEqual([resolver.name, resolver.strategy], ['Resolve stale threads', undefined]);
+});
+
+test('the gate may only read, and only the resolver may write contents', () => {
+  assert.deepEqual([atHead.permissions, staleThreads.permissions], [{}, {}]);
+  assert.deepEqual(gate.permissions, { contents: 'read', 'pull-requests': 'read' });
+  assert.deepEqual(resolver.permissions, { contents: 'write', 'pull-requests': 'write' });
+});
+
+test('the gate judges even a cancelled run, and no other run cancels it or the resolver', () => {
+  assert.deepEqual([gate.if, gate.needs], ['always()', undefined]);
+  for (const holder of [atHead, gate, staleThreads, resolver]) {
+    assert.equal(holder.concurrency, undefined);
+  }
+});
+
+test("the gate takes the action's high-risk inputs, all optional and with their defaults, and nothing else", () => {
+  const highRisk = Object.entries<any>(action.inputs).filter(([name]) => name.startsWith('high-risk-'));
+  const inputs = highRisk
+    .filter(([name]) => name !== 'high-risk-model')
+    .map(([name, input]) => [name, { type: 'string', default: input.default }]);
+  assert.equal(inputs.length, 4);
+  assert.deepEqual(atHead.on, { workflow_call: { inputs: Object.fromEntries(inputs) } });
+  assert.equal(staleThreads.on, 'workflow_call');
+});
+
+const PULL_REQUEST = {
+  GH_TOKEN: '${{ github.token }}',
+  PR_NUMBER: '${{ github.event.pull_request.number }}',
+  HEAD_SHA: '${{ github.event.pull_request.head.sha }}',
+};
+const OWN_CHECKOUT = {
+  repository: '${{ job.workflow_repository }}',
+  ref: '${{ job.workflow_sha }}',
+  path: '.claude-review-action',
+  'persist-credentials': false,
+};
+
+function stepsOf(job: any): object {
+  const using = (name: string): any[] =>
+    job.steps.filter(({ uses }: any) => uses?.startsWith(`${name}@`)).map((step: any) => step.with);
+  const rest = job.steps.filter(({ uses }: any) => !/^actions\/(checkout|setup-node)@/.test(uses ?? ''));
+  return {
+    checkouts: using('actions/checkout'),
+    node: using('actions/setup-node'),
+    rest: rest.map(({ name: _name, ...step }: any) => step),
+  };
+}
+
+test('the gate runs the action from its own commit in a checkout of the pull request, and installs nothing', () => {
+  const pull = { ref: PULL_REQUEST.HEAD_SHA, 'fetch-depth': 0, path: 'pull-request', 'persist-credentials': false };
+  assert.deepEqual(stepsOf(gate), {
+    checkouts: [pull, OWN_CHECKOUT],
+    node: [{ 'node-version': '24', 'package-manager-cache': false }],
+    rest: [
+      {
+        'working-directory': 'pull-request',
+        env: { ...PULL_REQUEST, INPUTS: '${{ toJSON(inputs) }}' },
+        run: 'node "$GITHUB_WORKSPACE/.claude-review-action/claude-review/src/gate.ts"',
+      },
+    ],
+  });
+});
+
+test('the resolver runs the action from its own commit, never checks out the pull request and installs nothing', () => {
+  assert.deepEqual(stepsOf(resolver), {
+    checkouts: [OWN_CHECKOUT],
+    node: [{ 'node-version': '24', 'package-manager-cache': false }],
+    rest: [{ env: PULL_REQUEST, run: 'node .claude-review-action/claude-review/src/resolve.ts' }],
+  });
+});
+
 interface Trigger {
   readonly action: string;
   readonly author?: string;

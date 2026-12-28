@@ -4,7 +4,7 @@ import type { Options } from '@anthropic-ai/claude-agent-sdk';
 
 import { required } from './signIn.ts';
 
-const SEVERITIES = ['DEFECT', 'NEEDS JUSTIFICATION', 'NIT'] as const;
+export const SEVERITIES = ['DEFECT', 'NEEDS JUSTIFICATION', 'NIT'] as const;
 
 export interface Finding {
   readonly path: string;
@@ -98,6 +98,15 @@ export function reviewOptions(environment: NodeJS.ProcessEnv, model: string): Op
 
 // PR watchers outside this action find the summary by this marker.
 const SUMMARY_MARKER = '<!-- claude-review -->';
+// GitHub's editor saves CRLF.
+const RECORD = /^<!-- claude-review -->\r?\n<!-- claude-review-head: ([0-9a-f]{40}) ([0-9a-f]{40}) ([\w+/=]+) -->\r?\n/;
+
+export interface CompletedReview {
+  readonly head: string;
+  readonly forkPoint: string;
+  /** The files with an earlier finding that still stands. */
+  readonly standingPaths: readonly string[];
+}
 
 function gh(path: string, flags: readonly string[], payload?: object): string {
   // Only a call with a payload reads it: gh may exit before an unread one is written, which throws EPIPE.
@@ -108,8 +117,13 @@ function gh(path: string, flags: readonly string[], payload?: object): string {
   });
 }
 
+/** Opens each finding's comment, and so tells its thread from those of other workflows, which share the poster. */
+export function severityPrefix(severity: Finding['severity']): string {
+  return `**${severity}** `;
+}
+
 export function postFinding(pull: string, head: string, { path, line, severity, body }: Finding): void {
-  const comment = { commit_id: head, path, line, side: 'RIGHT', body: `**${severity}** ${body}` };
+  const comment = { commit_id: head, path, line, side: 'RIGHT', body: `${severityPrefix(severity)}${body}` };
   try {
     gh(`pulls/${pull}/comments`, ['--method', 'POST'], comment);
   } catch (error) {
@@ -121,10 +135,59 @@ export function postFinding(pull: string, head: string, { path, line, severity, 
   }
 }
 
-export function upsertSummary(pull: string, summary: string): void {
+interface Summary {
+  readonly id: number;
+  readonly body: string;
+}
+
+function findSummary(pull: string): Summary | undefined {
   // On the poster too, so a person quoting the summary never has their comment overwritten.
-  const ours = `.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("${SUMMARY_MARKER}"))) | .id`;
-  const [id] = gh(`issues/${pull}/comments?per_page=100`, ['--paginate', '--jq', ours]).split('\n');
-  const [path, method] = id ? [`issues/comments/${id}`, 'PATCH'] : [`issues/${pull}/comments`, 'POST'];
-  gh(path, ['--method', method], { body: `${SUMMARY_MARKER}\n${summary}` });
+  const ours = `.[] | select(.user.login == "github-actions[bot]" and (.body | startswith("${SUMMARY_MARKER}")))`;
+  const flags = ['--paginate', '--jq', `${ours} | {id, body} | tojson`];
+  const [first] = gh(`issues/${pull}/comments?per_page=100`, flags).split('\n');
+  return first ? JSON.parse(first) : undefined;
+}
+
+/** In base64, so that no path can close the comment or show a PR watcher a verdict. */
+function recordOf({ head, forkPoint, standingPaths }: CompletedReview): string {
+  const encoded = Buffer.from(JSON.stringify(standingPaths)).toString('base64');
+  return `<!-- claude-review-head: ${head} ${forkPoint} ${encoded} -->`;
+}
+
+/** Never throws: anyone who may edit the comment can break its record, and every review reads it. */
+function recordIn(summary: Summary | undefined): CompletedReview | undefined {
+  const [, head, forkPoint, encoded] = RECORD.exec(summary?.body ?? '') ?? [];
+  if (!head || !forkPoint || !encoded) {
+    return undefined;
+  }
+  try {
+    const paths: unknown = JSON.parse(Buffer.from(encoded, 'base64').toString());
+    const valid = Array.isArray(paths) && paths.every((path) => typeof path === 'string');
+    return valid ? { head, forkPoint, standingPaths: paths } : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function lastCompletedReview(pull: string): CompletedReview | undefined {
+  return recordIn(findSummary(pull));
+}
+
+export function upsertSummary(pull: string, summary: string, completed?: CompletedReview): void {
+  const existing = findSummary(pull);
+  const last = completed ?? recordIn(existing);
+  const record = last ? [recordOf(last)] : [];
+  const [path, method] = existing ? [`issues/comments/${existing.id}`, 'PATCH'] : [`issues/${pull}/comments`, 'POST'];
+  gh(path, ['--method', method], { body: [SUMMARY_MARKER, ...record, summary].join('\n') });
+}
+
+/** The pull request's base and head now: a retarget or a push leaves the event's behind. */
+export function pullTips(pull: string): { readonly base: string; readonly head: string } {
+  return JSON.parse(gh(`pulls/${pull}`, ['--jq', '{base: .base.sha, head: .head.sha} | tojson']));
+}
+
+/** Escaped, since a line break would end the annotation and let the rest be read as more commands. */
+export function annotation(level: 'error' | 'warning', title: string, message: string): string {
+  const escaped = message.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+  return `::${level} title=${title}::${escaped}`;
 }
