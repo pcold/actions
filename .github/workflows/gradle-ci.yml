@@ -85,7 +85,7 @@ jobs:
   gradle:
     name: *check-name
     needs: pick-runner
-    # !cancelled() still runs after a failed pick, and stops when the run is cancelled.
+    # !cancelled() still runs after a failed pick. After a cancelled pick the job still starts and fails, because GitHub counts a skipped required check as passed.
     if: ${{ !cancelled() || needs.pick-runner.result == 'cancelled' }}
     runs-on: ${{ needs.pick-runner.outputs.label || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}

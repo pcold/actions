@@ -19,7 +19,7 @@ const markerStep = steps.find(({ id }) => id === 'marker');
 const gradlewStep = steps.find(({ run }) => run?.includes('./gradlew'));
 const stepUsing = (action: string): any => steps.find(({ uses }) => uses?.startsWith(`${action}@`));
 
-type Inputs = Record<string, string | number>;
+type Inputs = Record<string, string | number | boolean>;
 
 interface Context {
   readonly github: any;
@@ -453,6 +453,28 @@ test('the default caller still runs Gradle on ubuntu-latest under the same check
   assert.equal(failStep.if, "always() && needs.pick-runner.result == 'cancelled'");
   assert.equal(evaluate(failStep.if, skipped), false);
   assert.equal(evaluate(failStep.if, { ...skipped, needs: { 'pick-runner': { result: 'cancelled', outputs: {} } } }), true);
+});
+
+test('a failed pick still lets Gradle run on the hosted runner, and the warn step says so', () => {
+  const pick = workflow.jobs['pick-runner'];
+  assert.equal(pick['continue-on-error'], true);
+  const warn = steps.find(({ name }) => name === 'Warn if the pick left no label');
+  const optedIn = { github: pull(), inputs: inputsWith({ 'self-hosted': true }) };
+  assert.equal(
+    evaluate(warn.if, { ...optedIn, needs: { 'pick-runner': { result: 'failure', outputs: { label: '' } } } }),
+    true,
+  );
+  assert.equal(
+    evaluate(warn.if, {
+      ...optedIn,
+      needs: { 'pick-runner': { result: 'success', outputs: { label: 'self-hosted' } } },
+    }),
+    false,
+  );
+  assert.equal(
+    evaluate(warn.if, { ...optedIn, needs: { 'pick-runner': { result: 'skipped', outputs: { label: '' } } } }),
+    false,
+  );
 });
 
 test('the job that keeps the required name passes only if the called workflow did', (context) => {
