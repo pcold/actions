@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 
 import type { Options } from '@anthropic-ai/claude-agent-sdk';
 
+import type { DescribedPull } from './description.ts';
 import { required } from './signIn.ts';
 
 export const SEVERITIES = ['DEFECT', 'NEEDS JUSTIFICATION', 'NIT'] as const;
@@ -262,6 +263,10 @@ export function upsertSummary(pull: string, summary: string, completed?: Complet
 /** The pull request's base and head now: a retarget or a push leaves the event's behind. */
 export function pullTips(pull: string): { readonly base: string; readonly head: string } {
   return JSON.parse(gh(`pulls/${pull}`, ['--jq', '{base: .base.sha, head: .head.sha} | tojson']));
+}
+
+export function describedPull(pull: string): DescribedPull {
+  return JSON.parse(gh(`pulls/${pull}`, ['--jq', '{title, body, author: .user.login} | tojson']));
 }
 
 /** Escaped, since a line break would end the annotation and let the rest be read as more commands. */

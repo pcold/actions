@@ -1,0 +1,14 @@
+name: Self PR description
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  description:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: ./.github/workflows/pr-description.yml
