@@ -25,6 +25,7 @@ function decide(input: Partial<TurnInput>): Turn['decision'] {
     forced: false,
     reopened: false,
     head,
+    currentHead: input.head ?? head,
     readLastReview: () => undefined,
     changedSince: () => true,
     ...input,
@@ -58,6 +59,13 @@ test('a third review never starts', () => {
 test('the label forces a review, and nothing else is read', () => {
   const unread = (): never => assert.fail('something was read');
   assert.equal(decide({ forced: true, readLastReview: unread, changedSince: unread }), 'review');
+});
+
+test('a run that the pull request has moved past is held, even with the label, and nothing else is read', () => {
+  const unread = (): never => assert.fail('something was read');
+  for (const forced of [false, true]) {
+    assert.equal(decide({ forced, currentHead: earlier, readLastReview: unread, changedSince: unread }), 'hold');
+  }
 });
 
 test('a pull request reopened at a head without a review is held, and one reopened at a reviewed head is not', () => {
@@ -208,11 +216,12 @@ test('a push that drops the reviewed commit, or a changed binary file, changes t
 
 const GH = `case "$2" in
   repos/o/r/issues/7/comments*) jq -r "\${@: -1}" comments.json ;;
+  repos/o/r/pulls/7) jq -r "\${@: -1}" pull.json ;;
   *) exit 1 ;;
 esac
 `;
 
-function runDecide(context: TestContext, { directory, git, last }: Pull, reviews: number, environment: object = {}) {
+function runDecide(context: TestContext, { directory, git, last }: Pull, reviews: number, environment: object = {}, moved?: string) {
   const outputs = mkdtempSync(join(tmpdir(), 'decide-output-'));
   context.after(() => rmSync(outputs, { recursive: true, force: true }));
   const HEAD_SHA = git('rev-parse', 'HEAD');
@@ -222,7 +231,10 @@ function runDecide(context: TestContext, { directory, git, last }: Pull, reviews
   writeFileSync(GITHUB_OUTPUT, '');
   const { status, output } = runWithoutPackages(context, 'decide.ts', {
     gh: GH,
-    files: { 'comments.json': [{ id: 1, user: { login: 'github-actions[bot]' }, body }] },
+    files: {
+      'comments.json': [{ id: 1, user: { login: 'github-actions[bot]' }, body }],
+      'pull.json': { base: { sha: last.forkPoint, ref: 'main' }, head: { sha: moved ?? HEAD_SHA }, labels: [] },
+    },
     environment: {
       HEAD_SHA,
       BASE: 'main',
@@ -248,4 +260,7 @@ test("the entry decides from the pull request's own record, and says why", (cont
   assert.deepEqual([third.status, third.decision], [0, 'decision=skip\n'], third.output);
   assert.match(third.output, /^Decision: skip, because 2 reviews are done/);
   assert.equal(runDecide(context, pull, 2, { EVENT_ACTION: 'reopened' }).decision, 'decision=hold\n');
+  const late = runDecide(context, pull, 1, { FORCED: 'true' }, earlier);
+  assert.deepEqual([late.status, late.decision], [0, 'decision=hold\n'], late.output);
+  assert.match(late.output, /^Decision: hold, because the head is now a{40}/);
 });
