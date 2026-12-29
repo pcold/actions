@@ -14,7 +14,7 @@ export interface Thread {
 }
 
 // GraphQL's name for the poster REST calls github-actions[bot].
-const POSTER = 'github-actions';
+export const POSTER = 'github-actions';
 
 export function staleThreads(
   threads: readonly Thread[],
@@ -55,13 +55,17 @@ const EACH_THREAD = `.data.repository.pullRequest.reviewThreads.nodes[] | .comme
   authors: [$comments[].author.login]
 } | tojson`;
 
-function threadsOf(pull: string): readonly Thread[] {
+export function rowsOf<T>(query: string, each: string, ...flags: readonly string[]): readonly T[] {
   const [owner, name] = (process.env.GITHUB_REPOSITORY ?? '').split('/');
-  const variables = ['-f', `owner=${owner}`, '-f', `name=${name}`, '-F', `pull=${pull}`];
-  return graphql(THREADS, ...variables, '--paginate', '--jq', EACH_THREAD)
+  const repository = ['-f', `owner=${owner}`, '-f', `name=${name}`];
+  return graphql(query, ...repository, ...flags, '--paginate', '--jq', each)
     .split('\n')
     .filter(Boolean)
     .map((line) => JSON.parse(line));
+}
+
+export function threadsOf(pull: string): readonly Thread[] {
+  return rowsOf(THREADS, EACH_THREAD, '-F', `pull=${pull}`);
 }
 
 const RESOLVE = 'mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id } } }';

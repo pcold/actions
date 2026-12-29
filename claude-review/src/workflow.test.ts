@@ -55,7 +55,7 @@ test('the gate and the resolver are workflows of one job each, whose checks keep
   assert.deepEqual([resolver.name, resolver.strategy], ['Resolve stale threads', undefined]);
 });
 
-test('the gate may only read, and only the resolver may write contents', () => {
+test('the gate may only read, and the resolver may write contents and pull requests', () => {
   assert.deepEqual([atHead.permissions, staleThreads.permissions], [{}, {}]);
   assert.deepEqual(gate.permissions, { contents: 'read', 'pull-requests': 'read' });
   assert.deepEqual(resolver.permissions, { contents: 'write', 'pull-requests': 'write' });
@@ -124,6 +124,52 @@ test('the resolver runs the action from its own commit, never checks out the pul
   });
 });
 
+const markReady = readYaml('../../.github/workflows/mark-ready.yml');
+const { 'mark-ready': marker } = markReady.jobs;
+
+test('the marker is one job that runs the action from its own commit and never checks out the pull request', () => {
+  assert.deepEqual([Object.keys(markReady.jobs), marker.name], [['mark-ready'], 'Mark ready']);
+  assert.deepEqual(markReady.permissions, {});
+  assert.deepEqual(marker.permissions, {
+    contents: 'write',
+    'pull-requests': 'write',
+    checks: 'read',
+    statuses: 'read',
+  });
+  assert.deepEqual(stepsOf(marker), {
+    checkouts: [OWN_CHECKOUT],
+    node: [{ 'node-version': '24', 'package-manager-cache': false }],
+    rest: [
+      {
+        env: { ...PULL_REQUEST, INPUTS: '${{ toJSON(inputs) }}' },
+        run: 'node .claude-review-action/claude-review/src/ready.ts',
+      },
+    ],
+  });
+});
+
+test('the marker runs only for a draft of this repository whose caller did not opt out', () => {
+  const runs = (enabled: boolean, draft: boolean, from: string): unknown =>
+    new Function('inputs', 'github', `return ${marker.if}`)(
+      { enabled },
+      { repository: 'o/r', event: { pull_request: { draft, head: { repo: { full_name: from } } } } },
+    );
+  assert.equal(markReady.on.workflow_call.inputs.enabled.default, true);
+  assert.equal(runs(true, true, 'o/r'), true);
+  for (const [enabled, draft, from] of [
+    [false, true, 'o/r'],
+    [true, false, 'o/r'],
+    [true, true, 'fork/r'],
+  ] as const) {
+    assert.equal(runs(enabled, draft, from), false);
+  }
+});
+
+test('this repository marks a draft ready after its threads are resolved, even if no review ran', () => {
+  const { needs, if: condition } = readYaml('../../.github/workflows/self-review.yml').jobs['mark-ready'];
+  assert.deepEqual([needs, condition], [['review', 'resolve-threads'], '${{ !cancelled() }}']);
+});
+
 interface Trigger {
   readonly action: string;
   readonly author?: string;
@@ -184,6 +230,7 @@ test('this repository reviews each pull request with its own code, and only on p
     review: ['claude-review.yml', review],
     'head-review': ['review-at-head.yml', gate],
     'resolve-threads': ['resolve-stale-threads.yml', resolver],
+    'mark-ready': ['mark-ready.yml', marker],
   };
   assert.deepEqual(Object.keys(jobs), Object.keys(called));
   for (const [id, [file, job]] of Object.entries(called)) {

@@ -171,7 +171,7 @@ export interface CompletedReview {
   readonly blocking?: boolean;
 }
 
-function gh(path: string, flags: readonly string[], payload?: object): string {
+export function gh(path: string, flags: readonly string[], payload?: object): string {
   // Only a call with a payload reads it: gh may exit before an unread one is written, which throws EPIPE.
   const input = payload ? ['--input', '-'] : [];
   return execFileSync('gh', ['api', `repos/${process.env.GITHUB_REPOSITORY}/${path}`, ...flags, ...input], {
@@ -243,6 +243,14 @@ export function lastCompletedReview(pull: string): CompletedReview | undefined {
   return recordIn(findSummary(pull));
 }
 
+const VERDICT = /^\*\*Verdict: ([A-Z ]+)\*\* at `([0-9a-f]{7})`\r?$/gm;
+
+export function verdictAt(pull: string, head: string): string | undefined {
+  const summary = findSummary(pull);
+  const [, verdict, at] = [...(summary?.body ?? '').matchAll(VERDICT)].at(-1) ?? [];
+  return recordIn(summary)?.head === head && at === head.slice(0, 7) ? verdict : undefined;
+}
+
 export function upsertSummary(pull: string, summary: string, completed?: CompletedReview): void {
   const existing = findSummary(pull);
   const last = completed ?? recordIn(existing);
@@ -257,7 +265,7 @@ export function pullTips(pull: string): { readonly base: string; readonly head: 
 }
 
 /** Escaped, since a line break would end the annotation and let the rest be read as more commands. */
-export function annotation(level: 'error' | 'warning', title: string, message: string): string {
+export function annotation(level: 'error' | 'warning' | 'notice', title: string, message: string): string {
   const escaped = message.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
   return `::${level} title=${title}::${escaped}`;
 }

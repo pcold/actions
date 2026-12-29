@@ -102,6 +102,8 @@ test('an ignored file counts for no rule, size included', (context) => {
   ]);
 });
 
+const WORD_END = process.platform === 'darwin' ? '[[:>:]]' : '\\b';
+
 test('a changed file that has or had the text is one reason, in its glob alone', (context) => {
   const before = {
     'edited.ts': '@Flow\n',
@@ -117,10 +119,12 @@ test('a changed file that has or had the text is one reason, in its glob alone',
     'longer-word.ts': '@Flower\n',
     'other.md': '@Flow\n',
   };
-  const inputs = { ...NO_RULES, 'high-risk-content': '**/*.ts   @Flow\\b' };
+  const inputs = { ...NO_RULES, 'high-risk-content': `**/*.ts   @Flow${WORD_END}` };
   assert.deepEqual(
     reasonsFor(context, inputs, after, before),
-    ['added.ts', 'both.ts', 'deleted.ts', 'edited.ts'].map((path) => `"${path}" matches **/*.ts containing @Flow\\b`),
+    ['added.ts', 'both.ts', 'deleted.ts', 'edited.ts'].map(
+      (path) => `"${path}" matches **/*.ts containing @Flow${WORD_END}`,
+    ),
   );
 });
 

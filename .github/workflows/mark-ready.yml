@@ -1,0 +1,44 @@
+name: Mark ready
+
+on:
+  workflow_call:
+    inputs:
+      enabled: { type: boolean, default: true }
+      hold-marker: { type: string, default: '[hold]' }
+      required-checks: { type: string, default: '' }
+      wait-minutes: { type: string, default: '30' }
+
+permissions: {}
+
+jobs:
+  mark-ready:
+    name: Mark ready
+    if: >-
+      inputs.enabled && github.event.pull_request.draft &&
+      github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
+    steps:
+      - name: Check out the action
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .claude-review-action
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Mark the draft ready if its gates pass
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          INPUTS: ${{ toJSON(inputs) }}
+        run: node .claude-review-action/claude-review/src/ready.ts
