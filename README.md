@@ -101,7 +101,7 @@ The review's check is named `review / Claude review`, and the verdict's is `revi
 
 After every review, even a skipped, failed, or cancelled one, a last job named `Review verdict` reads the verdict in the summary comment. It passes only if that verdict is `CLEAN` or `PROCEED WITH JUSTIFICATIONS`, and is for the current head commit or [carried to it](#carry-a-verdict-across-a-merge). It covers every pull request, high-risk or not. To make a `BLOCK` stop a merge, require the status [`review/verdict`](#mirror-the-verdict-as-a-status), or this check if you do not add that workflow.
 
-- **Every push needs a verdict of its own, except a verified merge of the base branch.** After any other push that starts no review, the check fails until someone adds `re-review`, even if the last verdict is `CLEAN`. A change of the base branch does not reset the verdict. Require [`head-review / Review at head`](#require-a-review-at-the-head) too if that matters to you.
+- **Every push needs a verdict of its own, except a verified merge of the base branch.** After any other push that starts no review, the check fails until someone adds `re-review`, even if the last verdict is `CLEAN`. A change of the base branch does not reset the verdict of a reviewed head. Require [`head-review / Review at head`](#require-a-review-at-the-head) too if that matters to you.
 - **Reaching the limit of two reviews does not make the check pass.** If the last verdict is then `BLOCK` or for an older head, the check fails, and says that no push starts another review. [`mark-ready.yml`](#mark-a-draft-ready) also returns the pull request to draft. The `verdict` job cannot, because GitHub asks for `contents: write` to do so, and callers of this workflow do not grant it.
 - **The failure names the open `DEFECT` threads.** It leaves out the threads that [`resolve-stale-threads.yml`](#resolve-stale-threads) would resolve. A fixed `DEFECT` stays in the list if someone replied to it, or if another finding in its file still stands. It cannot list a `DEFECT` on a line outside the diff, because that is an ordinary comment.
 - **A new review clears the verdict.** If it does not finish, the check fails. The check also fails if another event, such as `edited`, runs it while the `re-review` label is on. GitHub reports this check only after the review, so an earlier pass at the same head stays until then. The status `review/verdict` turns pending at once instead.
@@ -113,7 +113,7 @@ After every review, even a skipped, failed, or cancelled one, a last job named `
 
 A push that only merges the base branch needs no new review. The `Review verdict` job carries the verdict to the new head when all of these are true:
 
-- The head is a merge of two commits. The first parent has the verdict `CLEAN`, or `PROCEED WITH JUSTIFICATIONS` with every review thread resolved. A verdict that was carried to that parent counts.
+- The head is a merge of two commits. The first parent has the verdict `CLEAN`, or `PROCEED WITH JUSTIFICATIONS` with every review thread resolved. If the first parent is itself such a merge, the job checks it in the same way, back to the reviewed commit.
 - The second parent is on the base branch.
 - The conflicting lines of each file all come from one side, and the rest is what git merges by itself.
 - The lines that the pull request changes, compared with its merge base, are the same at the head as at the first parent.
@@ -121,17 +121,17 @@ A push that only merges the base branch needs no new review. The `Review verdict
 The check then passes, `review/verdict` is a success, and the summary comment's heading is `CLEAN (carried from <parent> across merge-only <head>)`, with the review collapsed below it. In any other case the check fails, and its message says why the verdict does not carry.
 
 - **A merge with a conflict seldom carries the verdict.** Lines from both sides are a blend, which nobody reviewed. Lines from one side alone undo a change of the base branch or drop one of the pull request, so the diff is no longer the reviewed one.
-- **Each merge must be judged before the next push.** If two merges arrive together, the first parent of the head has no verdict, so the check fails.
+- **Each run checks the merges again.** After a change of the base branch, a merge that brought in the old one no longer passes, unless the new base has the same commits. That needs `edited` in `types`.
 - **After you resolve the last thread,** run the failed check again.
 - **[`Review at head`](#require-a-review-at-the-head) does not accept a carried verdict.** It still asks for a review of the new head.
 
 To make the same check of a merge elsewhere, run the script in a checkout that has both commits. It needs Node 22.18 and git 2.43 or later, and no packages.
 
 ```sh
-node claude-review/src/verifyMerge.ts origin/main HEAD
+node claude-review/src/verifyMerge.ts refs/remotes/origin/main HEAD
 ```
 
-The first argument is the base branch, and the second is the merge. It exits with `0` if the commit only merges the base, `1` if it does not, and `2` if it cannot tell. It prints the reason, and does not look at any verdict.
+The first argument is the base branch, by its full name, because a tag named `origin/main` would hide the short one. The second is the merge. It exits with `0` if the commit only merges the base, `1` if it does not, and `2` if it cannot tell. It prints the reason, and does not look at any verdict.
 
 ### Model choice
 
@@ -301,7 +301,7 @@ After `re-review` leads to a passing verdict, the workflow marks the pull reques
 - **Set `required-checks` if you use `draft-task`.** The full check never reports on a draft, so name the draft check, such as `gradle / gradle check (draft)`. GitHub also starts no workflow when this workflow marks a draft ready, so the full task then waits for the next push.
 - **Never make `mark-ready / Mark ready` a required check.** It would wait for itself.
 - **After you resolve a thread, or run a failed check of another workflow again,** edit the pull request or add `re-review`. Neither one starts this workflow.
-- **A new base branch does not reset the verdict.** Require `head-review / Review at head` to hold a pull request whose base changed.
+- **A new base branch does not reset the verdict of a reviewed head.** Require `head-review / Review at head` to hold a pull request whose base changed.
 - **To return a pull request to draft,** add the marker too, or the next run marks it ready again.
 
 The job reads the pull request again just before it marks it ready, and leaves it alone if the head or the base branch changed. It skips a pull request from a fork, whose token is read-only. If a gate does not pass, or it returns the pull request to draft, the job passes and an annotation gives the reasons.

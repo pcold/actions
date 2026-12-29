@@ -33,23 +33,21 @@ export interface Carry {
 }
 
 export function carryVerdict(
-  latest: LatestReview,
+  { last, verdict }: LatestReview,
   head: string,
-  readMerge: () => MergeCheck,
+  readMerges: (reviewed: string) => MergeCheck,
   readThreads: VerdictInput['readThreads'],
 ): Carry {
-  if (passesAt(latest, head) || !READY_VERDICTS.includes(latest.verdict ?? '')) {
+  const latest = { last, verdict };
+  if (!last || last.head === head || !READY_VERDICTS.includes(verdict ?? '')) {
     return { latest };
   }
-  const { parent, refusal } = readMerge();
+  const { parent, refusal } = readMerges(last.head);
   if (refusal) {
     return { latest, refusal };
   }
-  if (!passesAt(latest, parent)) {
-    return { latest, refusal: `Its first parent ${parent} has no passing verdict.` };
-  }
-  if (latest.verdict !== 'CLEAN' && readThreads().some(({ resolved }) => !resolved)) {
-    return { latest, refusal: `The verdict is ${latest.verdict}, and a review thread is unresolved.` };
+  if (verdict !== 'CLEAN' && readThreads().some(({ resolved }) => !resolved)) {
+    return { latest, refusal: `The verdict is ${verdict}, and a review thread is unresolved.` };
   }
   return { latest: { ...latest, carried: { from: parent, to: head } } };
 }

@@ -1,4 +1,4 @@
-import { checkMerge } from './mergeOnly.ts';
+import { checkMerges } from './mergeOnly.ts';
 import type { MergeCheck } from './mergeOnly.ts';
 import { annotation, latestReview, pullTips, refreshSummary } from './review.ts';
 import { required } from './signIn.ts';
@@ -11,16 +11,16 @@ const recorded = latestReview(pull);
 const { head: currentHead, requested } = pullTips(pull);
 const readThreads = () => threadsOf(pull);
 
-function readMerge(): MergeCheck {
+function readMerges(reviewed: string): MergeCheck {
   try {
-    return checkMerge(required(process.env, 'BASE'), head, process.cwd());
+    return checkMerges(reviewed, required(process.env, 'BASE'), head, required(process.env, 'CHECKOUT'));
   } catch (error) {
     return { parent: '', refusal: `The check for a merge-only head failed: ${error}` };
   }
 }
 
 const settled = currentHead === head && !requested;
-const carry = settled ? carryVerdict(recorded, head, readMerge, readThreads) : { latest: recorded };
+const carry = settled ? carryVerdict(recorded, head, readMerges, readThreads) : { latest: recorded };
 const { passes, message } = judgeVerdict({ head, currentHead, requested, readThreads, ...carry });
 console.log(passes ? message : annotation('error', 'No passing verdict at head', message));
 process.exitCode = passes ? 0 : 1;

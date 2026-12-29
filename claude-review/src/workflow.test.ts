@@ -159,12 +159,18 @@ test('the verdict is judged after every review, even a skipped or cancelled one,
     node: [{ 'node-version': '24', 'package-manager-cache': false }],
     rest: [
       {
-        'working-directory': 'pull-request',
-        env: { ...PULL_REQUEST, BASE: 'origin/${{ github.event.pull_request.base.ref }}' },
-        run: 'node "$GITHUB_WORKSPACE/.claude-review-action/claude-review/src/judge.ts"',
+        env: {
+          ...PULL_REQUEST,
+          CHECKOUT: 'pull-request',
+          BASE: 'refs/remotes/origin/${{ github.event.pull_request.base.ref }}',
+        },
+        run: 'node .claude-review-action/claude-review/src/judge.ts',
       },
     ],
   });
+  const [checkout] = verdict.steps;
+  assert.deepEqual([checkout['continue-on-error'], checkout['timeout-minutes']], [true, 5]);
+  assert.ok(checkout['timeout-minutes'] < verdict['timeout-minutes']);
 });
 
 const reviewStatus = readYaml('../../.github/workflows/review-status.yml');

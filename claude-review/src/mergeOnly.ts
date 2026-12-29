@@ -40,6 +40,9 @@ export function checkMerge(base: string, head: string, cwd: string): MergeCheck 
   const [commit = '', parent = '', merged, ...more] = git(cwd, 'rev-list', '--parents', '--max-count=1', head)
     .trim()
     .split(' ');
+  if (isAncestor(commit, base, cwd)) {
+    return { parent, refusal: `${commit} is already on ${base}.` };
+  }
   if (!merged || more.length > 0) {
     return { parent, refusal: `${commit} is not a merge of two commits.` };
   }
@@ -53,4 +56,11 @@ export function checkMerge(base: string, head: string, cwd: string): MergeCheck 
   return before === after
     ? { parent }
     : { parent, refusal: `The lines that differ from ${base} are not the same at ${commit} as at ${parent}.` };
+}
+
+export function checkMerges(reviewed: string, base: string, head: string, cwd: string): MergeCheck {
+  const check = checkMerge(base, head, cwd);
+  return check.refusal || check.parent === reviewed
+    ? check
+    : { ...checkMerges(reviewed, base, check.parent, cwd), parent: check.parent };
 }

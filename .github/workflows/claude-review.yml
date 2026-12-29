@@ -181,6 +181,8 @@ jobs:
       pull-requests: write
     steps:
       - name: Check out the pull request
+        continue-on-error: true
+        timeout-minutes: 5
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ github.event.pull_request.head.sha }}
@@ -199,10 +201,10 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - name: Require a passing verdict at the head
-        working-directory: pull-request
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
-          BASE: origin/${{ github.event.pull_request.base.ref }}
+          CHECKOUT: pull-request
+          BASE: refs/remotes/origin/${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node "$GITHUB_WORKSPACE/.claude-review-action/claude-review/src/judge.ts"
+        run: node .claude-review-action/claude-review/src/judge.ts
