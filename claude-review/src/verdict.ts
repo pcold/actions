@@ -1,6 +1,6 @@
 import type { MergeCheck } from './mergeOnly.ts';
 import { historyOf, severityPrefix, verdictAt } from './review.ts';
-import type { LatestReview } from './review.ts';
+import type { CompletedReview, LatestReview } from './review.ts';
 import { POSTER, staleThreads } from './staleThreads.ts';
 import type { Thread } from './staleThreads.ts';
 import { REVIEW_CAP } from './turn.ts';
@@ -35,14 +35,14 @@ export interface Carry {
 export function carryVerdict(
   { last, verdict }: LatestReview,
   head: string,
-  readMerges: (reviewed: string) => MergeCheck,
+  readMerges: (last: CompletedReview) => MergeCheck,
   readThreads: VerdictInput['readThreads'],
 ): Carry {
   const latest = { last, verdict };
   if (!last || last.head === head || !READY_VERDICTS.includes(verdict ?? '')) {
     return { latest };
   }
-  const { parent, refusal } = readMerges(last.head);
+  const { parent, refusal } = readMerges(last);
   if (refusal) {
     return { latest, refusal };
   }

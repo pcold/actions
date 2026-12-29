@@ -72,11 +72,14 @@ export function isReviewing(checks: readonly Check[]): boolean {
   return checks.some(({ name, result }) => reviews.includes(name) && !isFinished(result));
 }
 
-export function returnsToDraft({ head, pull, checks, latest }: DraftInput): boolean {
+export function failsVerdict(checks: readonly Check[]): boolean {
   const resultOf = resultsOf(checks);
-  const failed = namesOf(checks, VERDICT_CHECK).some((name) => FAILED.includes(resultOf(name)));
+  return namesOf(checks, VERDICT_CHECK).some((name) => FAILED.includes(resultOf(name)));
+}
+
+export function returnsToDraft({ head, pull, checks, latest }: DraftInput): boolean {
   const current = pull.open && !pull.draft && pull.head === head;
-  return current && failed && !isReviewing(checks) && isAtCap(latest) && !passesAt(latest, head);
+  return current && failsVerdict(checks) && !isReviewing(checks) && isAtCap(latest) && !passesAt(latest, head);
 }
 
 export function judgeReadiness(input: ReadinessInput): Readiness {

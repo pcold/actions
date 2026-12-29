@@ -1,4 +1,4 @@
-import { checksAt, isReviewing } from './readiness.ts';
+import { checksAt, failsVerdict, isReviewing } from './readiness.ts';
 import { gh, latestReview, pullTips, verdictAt } from './review.ts';
 import { required, withInputs } from './signIn.ts';
 import { passesAt, VERDICT_STATUS } from './verdict.ts';
@@ -13,10 +13,14 @@ const pending = { state: 'pending', description: `Waiting for the review of ${at
 
 function statusNow(): typeof pending {
   const latest = latestReview(pull);
-  if (pullTips(pull).requested || isReviewing(checksAt(head))) {
+  const checks = checksAt(head);
+  if (pullTips(pull).requested || isReviewing(checks)) {
     return pending;
   }
   const { carried } = latest;
+  if (carried?.to === head && failsVerdict(checks)) {
+    return { state: 'failure', description: `No review verdict carries to ${at}` };
+  }
   const origin = carried?.to === head ? ` (carried from ${carried.from.slice(0, 7)})` : '';
   const description = `${verdictAt(latest, head) ?? 'No review verdict'}${origin} at ${at}`;
   return { state: passesAt(latest, head) ? 'success' : 'failure', description };

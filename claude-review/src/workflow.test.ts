@@ -159,11 +159,7 @@ test('the verdict is judged after every review, even a skipped or cancelled one,
     node: [{ 'node-version': '24', 'package-manager-cache': false }],
     rest: [
       {
-        env: {
-          ...PULL_REQUEST,
-          CHECKOUT: 'pull-request',
-          BASE: 'refs/remotes/origin/${{ github.event.pull_request.base.ref }}',
-        },
+        env: { ...PULL_REQUEST, CHECKOUT: 'pull-request' },
         run: 'node .claude-review-action/claude-review/src/judge.ts',
       },
     ],

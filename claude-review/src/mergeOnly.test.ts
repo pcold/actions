@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
@@ -17,6 +18,7 @@ function text(changes: Record<number, string> = {}): string {
 }
 
 interface Pull extends Repository {
+  readonly fork: string;
   readonly reviewed: string;
   readonly advanceBase: (files: Files) => string;
   readonly merge: (files?: Files) => string;
@@ -26,11 +28,12 @@ interface Pull extends Repository {
 function pullRequest(context: TestContext): Pull {
   const repo = repository(context);
   const { directory, git, commit } = repo;
-  commit({ 'a.txt': text(), 'b.txt': text() });
+  const fork = commit({ 'a.txt': text(), 'b.txt': text() });
   git('switch', '--quiet', '--create', 'topic');
   const reviewed = commit({ 'a.txt': text({ 15: 'ours' }) });
   return {
     ...repo,
+    fork,
     reviewed,
     advanceBase: (files) => {
       git('switch', '--quiet', 'main');
@@ -138,14 +141,18 @@ test('the script exits with 0 for a merge-only commit, 1 for any other, and 2 if
   assert.deepEqual(run('main', 'missing'), [2, '']);
   assert.deepEqual(run('missing', head), [2, '']);
   assert.deepEqual(run('main'), [2, '']);
+  writeFileSync(join(pull.directory, '.git/shallow'), `${pull.fork}\n`);
+  assert.deepEqual(run('main', head), [2, '']);
 });
 
 const GH = `case "$*" in
   *reviewThreads*) jq -r "\${@: -1}" threads ;;
-  *statusCheckRollup*) echo ;;
+  *statusCheckRollup*) jq -r "\${@: -1}" checks ;;
   'api repos/o/r/pulls/7 '*) jq -r "\${@: -1}" pull ;;
   'api repos/o/r/issues/7/comments'*) jq -r "\${@: -1}" comments ;;
-  'api repos/o/r/issues/comments/1 --method PATCH --input -') jq -r .body >> log ;;
+  'api repos/o/r/issues/comments/1 --method PATCH --input -') 
+    [ ! -e refused ] || exit 1
+    jq -r .body >> log ;;
   'api repos/o/r/statuses/'*) jq -r '"\\(.state): \\(.description)"' >> log ;;
   *) exit 1 ;;
 esac
@@ -159,8 +166,8 @@ function reviewText(verdict: Verdict, at: string): string {
   return composeSummary({ findings: [finding], notes: 'All read.' }, at);
 }
 
-function commentOf(verdict: Verdict, at: string): string {
-  const record = `${recordLine(at, at, [], verdict !== 'CLEAN')}\n${historyLine(1, verdict === 'BLOCK', '')}`;
+function commentOf(verdict: Verdict, at: string, forkPoint: string): string {
+  const record = `${recordLine(at, forkPoint, [], verdict !== 'CLEAN')}\n${historyLine(1, verdict === 'BLOCK', '')}`;
   return `<!-- claude-review -->\n${record}\n${reviewText(verdict, at)}`;
 }
 
@@ -175,20 +182,24 @@ function judge(
   context: TestContext,
   { directory, git }: Pull,
   comment: string,
-  { resolved = true, labels = [] as readonly object[], environment = {} } = {},
+  { resolved = true, labels = [] as readonly object[], base = 'main', files = {}, environment = {} } = {},
 ): Judged {
   const head = git('rev-parse', 'HEAD');
+  for (const branch of git('for-each-ref', '--format=%(refname:lstrip=2)', 'refs/heads').split('\n')) {
+    git('update-ref', `refs/remotes/origin/${branch}`, `refs/heads/${branch}`);
+  }
   const node = { id: 't', isResolved: resolved, path: 'a.txt', comments: { nodes: [{ body: 'Look.' }] } };
   const run = (entry: string, body: string) =>
     runWithoutPackages(context, entry, {
       gh: GH,
       files: {
         comments: body ? [{ id: 1, user: { login: 'github-actions[bot]' }, body }] : [],
-        pull: { base: { sha: head }, head: { sha: head }, labels },
+        pull: { base: { sha: head, ref: base }, head: { sha: head }, labels },
+        checks: { data: {} },
         threads: { data: { repository: { pullRequest: { reviewThreads: { nodes: [node] } } } } },
+        ...files,
       },
       environment: {
-        BASE: 'refs/heads/main',
         CHECKOUT: directory,
         HEAD_SHA: head,
         GITHUB_SERVER_URL: 'https://github.com',
@@ -210,7 +221,7 @@ function carriedText(verdict: Verdict, parent: string, head: string, reviewed: s
 test('two merge-only pushes in a row carry a passing verdict to the check, the comment and the status', (context) => {
   for (const verdict of ['CLEAN', 'PROCEED WITH JUSTIFICATIONS'] as const) {
     const pull = pullRequest(context);
-    let comment = commentOf(verdict, pull.reviewed);
+    let comment = commentOf(verdict, pull.reviewed, pull.fork);
     let parent = pull.reviewed;
     for (const content of ['first\n', 'second\n']) {
       pull.advanceBase({ 'c.txt': content });
@@ -237,14 +248,14 @@ test('a verdict carries across two merges that arrive together', (context) => {
   const parent = pull.merge();
   pull.advanceBase({ 'c.txt': 'second\n' });
   const head = pull.merge();
-  const { status, output, comment } = judge(context, pull, commentOf('CLEAN', pull.reviewed));
+  const { status, output, comment } = judge(context, pull, commentOf('CLEAN', pull.reviewed, pull.fork));
   assert.equal(status, 0, output);
   assert.ok(comment.endsWith(carriedText('CLEAN', parent, head, pull.reviewed)), comment);
 });
 
 test('a second merge that an open thread held back carries the verdict once the thread is resolved', (context) => {
   const pull = pullRequest(context);
-  let comment = commentOf('PROCEED WITH JUSTIFICATIONS', pull.reviewed);
+  let comment = commentOf('PROCEED WITH JUSTIFICATIONS', pull.reviewed, pull.fork);
   const results = [true, false, true].map((resolved, index) => {
     if (index < 2) {
       pull.advanceBase({ 'c.txt': `${index}\n` });
@@ -263,33 +274,59 @@ test('a second merge that an open thread held back carries the verdict once the 
 
 test('a carried verdict is lost once the base changes to a branch without what a merge brought in', (context) => {
   const pull = pullRequest(context);
-  pull.git('branch', 'next');
-  pull.git('switch', '--quiet', 'next');
+  pull.git('switch', '--quiet', '--create', 'next', pull.fork);
   pull.commit({ 'c.txt': 'unreviewed\n' });
   pull.git('switch', '--quiet', 'topic');
   pull.git('merge', '--quiet', '--no-ff', '--no-edit', 'next');
-  const onNext = judge(context, pull, commentOf('CLEAN', pull.reviewed), { environment: { BASE: 'refs/heads/next' } });
+  const onNext = judge(context, pull, commentOf('CLEAN', pull.reviewed, pull.fork), { base: 'next' });
   assert.equal(onNext.status, 0, onNext.output);
   const onMain = judge(context, pull, onNext.comment);
   assert.equal(onMain.status, 1);
-  assert.match(onMain.output, /which is not on refs\/heads\/main/);
+  assert.match(onMain.output, /which is not on refs\/remotes\/origin\/main/);
   assert.match(onMain.posted, /^failure/);
   pull.advanceBase({ 'd.txt': 'new\n' });
   pull.merge();
   const merged = judge(context, pull, onNext.comment);
   assert.equal(merged.status, 1);
-  assert.match(merged.output, /which is not on refs\/heads\/main/);
+  assert.match(merged.output, /which is not on refs\/remotes\/origin\/main/);
+});
+
+test('a merge of a new base carries no verdict when the review covered less than the diff against it', (context) => {
+  const pull = pullRequest(context);
+  const reviewed = pull.commit({ 'b.txt': text({ 3: 'reviewed' }) });
+  pull.advanceBase({ 'd.txt': 'new\n' });
+  pull.merge();
+  const { status, output } = judge(context, pull, commentOf('CLEAN', reviewed, pull.reviewed));
+  assert.equal(status, 1);
+  assert.match(output, /covers its diff from [0-9a-f]{40}, not from refs\/remotes\/origin\/main/);
+});
+
+test('a failed verdict check turns the status red, even if the comment still says that a verdict carries', (context) => {
+  const pull = pullRequest(context);
+  pull.advanceBase({ 'c.txt': 'new\n' });
+  pull.merge();
+  const { comment } = judge(context, pull, commentOf('CLEAN', pull.reviewed, pull.fork));
+  const check = { databaseId: 1, name: 'review / Review verdict', status: 'COMPLETED', conclusion: 'FAILURE' };
+  const contexts = { nodes: [check] };
+  const checks = { data: { repository: { object: { statusCheckRollup: { contexts } } } } };
+  pull.git('switch', '--quiet', '--create', 'next', pull.fork);
+  pull.git('switch', '--quiet', 'topic');
+  const judged = judge(context, pull, comment, { base: 'next', files: { refused: true, checks } });
+  assert.equal(judged.status, 1);
+  assert.match(judged.output, /^::warning title=Summary comment not refreshed::/m);
+  assert.match(judged.posted, /^failure: No review verdict carries to [0-9a-f]{7}$/);
 });
 
 test('a tag with the name of the base branch does not stand in for it', (context) => {
   const pull = pullRequest(context);
   pull.git('switch', '--quiet', '--detach', 'main');
-  pull.git('tag', 'main', pull.commit({ 'c.txt': 'unreviewed\n' }));
+  const unreviewed = pull.commit({ 'c.txt': 'unreviewed\n' });
+  pull.git('update-ref', 'refs/tags/origin/main', unreviewed);
   pull.git('switch', '--quiet', 'topic');
-  pull.git('merge', '--quiet', '--no-ff', '--no-edit', 'refs/tags/main');
-  const { status, output } = judge(context, pull, commentOf('CLEAN', pull.reviewed));
+  pull.git('merge', '--quiet', '--no-ff', '--no-edit', 'refs/tags/origin/main');
+  const { status, output } = judge(context, pull, commentOf('CLEAN', pull.reviewed, pull.fork));
   assert.equal(status, 1);
-  assert.match(output, /which is not on refs\/heads\/main/);
+  assert.match(output, /which is not on refs\/remotes\/origin\/main/);
 });
 
 test('a head without a commit of its own carries no verdict', (context) => {
@@ -303,7 +340,7 @@ test('a push after a carried verdict makes the comment stale and fails', (contex
   const pull = pullRequest(context);
   pull.advanceBase({ 'c.txt': 'new\n' });
   pull.merge();
-  const { comment } = judge(context, pull, commentOf('CLEAN', pull.reviewed));
+  const { comment } = judge(context, pull, commentOf('CLEAN', pull.reviewed, pull.fork));
   const head = pull.commit({ 'b.txt': text({ 3: 'edited' }) });
   const judged = judge(context, pull, comment);
   assert.equal(judged.status, 1);
@@ -324,7 +361,7 @@ const RED: Record<string, readonly [verdict: Verdict | undefined, options: objec
   ],
   'a requested re-review': ['CLEAN', { labels: [{ name: 're-review' }] }, /re-review label is on/],
   'a checkout that failed': ['CLEAN', { environment: { CHECKOUT: 'missing' } }, /check for a merge-only head failed/],
-  'a base that git cannot find': ['CLEAN', { environment: { BASE: 'missing' } }, /check for a merge-only head failed/],
+  'a base that git cannot find': ['CLEAN', { base: 'missing' }, /check for a merge-only head failed/],
 };
 
 for (const [state, [verdict, options, reason]] of Object.entries(RED)) {
@@ -332,7 +369,7 @@ for (const [state, [verdict, options, reason]] of Object.entries(RED)) {
     const pull = pullRequest(context);
     pull.advanceBase({ 'c.txt': 'new\n' });
     pull.merge();
-    const before = verdict ? commentOf(verdict, pull.reviewed) : '';
+    const before = verdict ? commentOf(verdict, pull.reviewed, pull.fork) : '';
     const { status, output, comment, posted } = judge(context, pull, before, options);
     assert.equal(status, 1, output);
     assert.match(output, reason);
@@ -356,7 +393,7 @@ test('a blended conflict, an extra hunk or an ordinary commit before the merge s
     pull.advanceBase({ 'd.txt': 'new\n' });
     pull.advanceBase({ 'a.txt': text({ 14: 'theirs' }) });
     push(pull);
-    const { status, output, posted } = judge(context, pull, commentOf('CLEAN', pull.reviewed));
+    const { status, output, posted } = judge(context, pull, commentOf('CLEAN', pull.reviewed, pull.fork));
     assert.equal(status, 1, output);
     assert.match(output, /The verdict does not carry to the head\./);
     assert.match(posted, /^failure: No review verdict/);

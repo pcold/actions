@@ -37,6 +37,9 @@ export function takesOneSide(merge: string, parents: readonly string[], cwd: str
 
 export function checkMerge(base: string, head: string, cwd: string): MergeCheck {
   git(cwd, 'rev-parse', '--verify', `${base}^{commit}`);
+  if (git(cwd, 'rev-parse', '--is-shallow-repository').trim() === 'true') {
+    throw new Error('the checkout is shallow, and the check needs the full history');
+  }
   const [commit = '', parent = '', merged, ...more] = git(cwd, 'rev-list', '--parents', '--max-count=1', head)
     .trim()
     .split(' ');

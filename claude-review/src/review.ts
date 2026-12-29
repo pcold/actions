@@ -326,9 +326,17 @@ export function upsertSummary(pull: string, summary: string, completed?: Complet
   gh(path, ['--method', method], { body: [SUMMARY_MARKER, ...record, summary].join('\n') });
 }
 
+export interface PullTips {
+  readonly base: string;
+  readonly baseRef: string;
+  readonly head: string;
+  readonly requested: boolean;
+}
+
 /** The pull request's base and head now: a retarget or a push leaves the event's behind. */
-export function pullTips(pull: string): { readonly base: string; readonly head: string; readonly requested: boolean } {
-  const tips = '{base: .base.sha, head: .head.sha, requested: any(.labels[]?; .name == "re-review")} | tojson';
+export function pullTips(pull: string): PullTips {
+  const requested = 'any(.labels[]?; .name == "re-review")';
+  const tips = `{base: .base.sha, baseRef: .base.ref, head: .head.sha, requested: ${requested}} | tojson`;
   return JSON.parse(gh(`pulls/${pull}`, ['--jq', tips]));
 }
 

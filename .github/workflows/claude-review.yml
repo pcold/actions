@@ -205,6 +205,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           CHECKOUT: pull-request
-          BASE: refs/remotes/origin/${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node .claude-review-action/claude-review/src/judge.ts
