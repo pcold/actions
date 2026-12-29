@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
@@ -11,6 +11,7 @@ import { readYaml } from '../claude-review/src/fixtures.ts';
 const ROOT = join(import.meta.dirname, '..');
 const SCRIPT = join(import.meta.dirname, 'pick-runner.sh');
 const KEEP = join(import.meta.dirname, 'keep-runners.sh');
+const realSleep = spawnSync('bash', ['-c', 'type -P sleep'], { encoding: 'utf8' }).stdout.trim();
 const START_FILES = [
   SCRIPT,
   KEEP,
@@ -26,6 +27,39 @@ interface Pick {
   readonly mayStart?: string;
   readonly spot?: boolean;
   readonly startOnline?: boolean;
+  readonly refusals?: number;
+  readonly refusal?: string;
+  readonly others?: Readonly<Record<string, string>>;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+const STOCKOUT =
+  "ERROR: (gcloud.compute.instances.start) The zone 'example-zone' does not have enough resources available to fulfill the request.";
+const STOCKOUT_CODE = 'ERROR: (gcloud.compute.instances.start) code: ZONE_RESOURCE_POOL_EXHAUSTED';
+const QUOTA = "ERROR: (gcloud.compute.instances.start) Quota 'PREEMPTIBLE_CPUS' exceeded.";
+
+function refuseStarts(directory: string, refusals: number, refusal: string): string {
+  const refused = JSON.stringify(join(directory, 'refused'));
+  return `
+        touch ${refused}
+        if (($(wc -l < ${refused}) < ${refusals})); then
+          echo refused >> ${refused}
+          printf '%s\\n' ${JSON.stringify(refusal)} >&2
+          exit 1
+        fi
+`;
+}
+
+function writeSleep(directory: string, bin: string): void {
+  writeMock(bin, 'sleep', `echo "$1" >> ${JSON.stringify(join(directory, 'sleep.log'))}\nexec ${realSleep} 0.05\n`);
+}
+
+function readIfPresent(path: string): string {
+  return existsSync(path) ? readFileSync(path, 'utf8') : '';
+}
+
+function countStarts(gcloud: string, instance = 'runner-a'): number {
+  return gcloud.split('\n').filter((line) => line.includes(`instances start ${instance} `)).length;
 }
 
 function temporaryDirectory(context: TestContext): string {
@@ -73,6 +107,20 @@ function runPick(context: TestContext, pick: Pick = {}) {
     'gcloud',
     `
       printf '%s\\n' "$*" >> ${JSON.stringify(join(directory, 'gcloud.log'))}
+${Object.entries(pick.others ?? {})
+  .map(
+    ([name, state]) => `
+      if [[ $* == *'instances describe ${name} '* ]]; then
+        ${state === 'TERMINATED' ? ':' : `echo up >> ${JSON.stringify(started)}`}
+        printf '%s\\n' '{"status":"${state}","scheduling":{"provisioningModel":"SPOT"}}'
+        exit 0
+      fi
+      if [[ $* == *'instances start ${name} '* ]]; then
+        echo started >> ${JSON.stringify(started)}
+        exit 0
+      fi`,
+  )
+  .join('')}
       if [[ $* == *'instances describe'* && $* == *'--format=json'* ]]; then
         if [[ ${pick.spot === false ? 'true' : 'false'} == true ]]; then
           printf '%s\\n' '{"scheduling":{"provisioningModel":"STANDARD","preemptible":false}}'
@@ -86,6 +134,7 @@ function runPick(context: TestContext, pick: Pick = {}) {
         exit 0
       fi
       if [[ $* == *'instances start'* ]]; then
+${refuseStarts(directory, pick.refusals ?? 0, pick.refusal ?? STOCKOUT)}
         echo started >> ${JSON.stringify(started)}
         exit 0
       fi
@@ -96,6 +145,7 @@ function runPick(context: TestContext, pick: Pick = {}) {
       exit 1
     `,
   );
+  writeSleep(directory, bin);
   const output = join(directory, 'output');
   const summary = join(directory, 'summary');
   writeFileSync(output, '');
@@ -110,7 +160,7 @@ function runPick(context: TestContext, pick: Pick = {}) {
       SELF_HOSTED: pick.selfHosted ?? 'false',
       SELF_HOSTED_LABEL: 'self-hosted',
       MAY_START: pick.mayStart ?? 'false',
-      RUNNER_INSTANCES: 'runner-a',
+      RUNNER_INSTANCES: ['runner-a', ...Object.keys(pick.others ?? {})].join('\n'),
       CLOUD_PROJECT: 'example-project',
       CLOUD_ZONE: 'example-zone',
       RUNNER_STATUS_TOKEN: 'token',
@@ -119,6 +169,7 @@ function runPick(context: TestContext, pick: Pick = {}) {
       HEAD_REPOSITORY: pick.head ?? 'owner/repo',
       WAIT_SECONDS: '0',
       WAIT_SLEEP: '0',
+      ...pick.env,
     },
     encoding: 'utf8',
   });
@@ -131,7 +182,7 @@ function runPick(context: TestContext, pick: Pick = {}) {
   } catch {
     gcloud = '';
   }
-  return { status, log: stdout + stderr, label, reason, summary: readFileSync(summary, 'utf8'), gcloud, started };
+  return { status, log: stdout + stderr, label, reason, summary: readFileSync(summary, 'utf8'), gcloud, started, sleeps: readIfPresent(join(directory, 'sleep.log')) };
 }
 
 test('opting out goes hosted', (context) => {
@@ -286,11 +337,117 @@ test('a start path never starts a non-spot instance', (context) => {
   assert.match(result.log, /::warning title=Hosted runner::/);
 });
 
+const stockedOut = { selfHosted: 'true', online: false, mayStart: 'true' } as const;
+
+test('a stockout that clears inside the window starts the instance', (context) => {
+  for (const refusal of [STOCKOUT, STOCKOUT_CODE]) {
+    const result = runPick(context, { ...stockedOut, refusals: 2, refusal });
+    assert.equal(result.status, 0, result.log);
+    assert.equal(result.label, 'self-hosted');
+    assert.equal(countStarts(result.gcloud), 3);
+    assert.equal(result.sleeps, '20\n20\n');
+    assert.doesNotMatch(result.gcloud, /STANDARD/);
+  }
+});
+
+test('a stockout that outlasts the window goes hosted and names the stockout', (context) => {
+  const result = runPick(context, { ...stockedOut, refusals: 1000, env: { SPOT_WAIT_SECONDS: '2', SPOT_SLEEP: '0' } });
+  assert.equal(result.status, 0, result.log);
+  assert.equal(result.label, 'ubuntu-latest');
+  assert.ok(countStarts(result.gcloud) > 1, result.gcloud);
+  for (const text of [result.reason ?? '', result.summary, result.log]) {
+    assert.match(text, /runner-a did not start: no spot capacity in example-zone/);
+  }
+  assert.doesNotMatch(result.gcloud, /STANDARD/);
+});
+
+test('the stockout wait leaves time for the runner to come online', (context) => {
+  const result = runPick(context, {
+    ...stockedOut,
+    refusals: 1000,
+    env: { SPOT_WAIT_SECONDS: '100000', START_DEADLINE_SECONDS: '100', WAIT_SECONDS: '100' },
+  });
+  assert.equal(result.label, 'ubuntu-latest', result.log);
+  assert.equal(countStarts(result.gcloud), 1);
+});
+
+test('no retry starts after the stockout window', (context) => {
+  const result = runPick(context, { ...stockedOut, refusals: 1000, env: { SPOT_WAIT_SECONDS: '20' } });
+  assert.equal(result.label, 'ubuntu-latest', result.log);
+  assert.equal(countStarts(result.gcloud), 1);
+  assert.equal(result.sleeps, '');
+});
+
+test('a start that fails for another reason is not retried', (context) => {
+  const result = runPick(context, { ...stockedOut, refusals: 1000, refusal: QUOTA });
+  assert.equal(result.status, 0, result.log);
+  assert.equal(result.label, 'ubuntu-latest');
+  assert.equal(countStarts(result.gcloud), 1);
+  assert.equal(result.sleeps, '');
+  assert.match(result.log, /Quota 'PREEMPTIBLE_CPUS' exceeded/);
+  assert.doesNotMatch(result.log, /no spot capacity/);
+  assert.doesNotMatch(result.gcloud, /STANDARD/);
+});
+
+test('a stockout is not waited on while another listed host is up', (context) => {
+  for (const state of ['RUNNING', 'PROVISIONING', 'STAGING']) {
+    const result = runPick(context, { ...stockedOut, refusals: 1000, others: { 'runner-b': state } });
+    assert.equal(result.status, 0, result.log);
+    assert.equal(result.label, 'self-hosted');
+    assert.equal(countStarts(result.gcloud), 1);
+    assert.equal(countStarts(result.gcloud, 'runner-b'), 0);
+    assert.equal(result.sleeps, '');
+    assert.match(result.log, /runner-b is already up/);
+    assert.doesNotMatch(result.gcloud, /STANDARD/);
+  }
+});
+
+test('a stockout does not delay the start of another listed host', (context) => {
+  const result = runPick(context, { ...stockedOut, refusals: 1000, others: { 'runner-b': 'TERMINATED' } });
+  assert.equal(result.label, 'self-hosted', result.log);
+  assert.equal(countStarts(result.gcloud), 1);
+  assert.equal(countStarts(result.gcloud, 'runner-b'), 1);
+  assert.equal(result.sleeps, '');
+});
+
+test('a host whose runner stays offline does not end the stockout wait, whatever the order', (context) => {
+  for (const instances of ['runner-b\nrunner-a', 'runner-a\nrunner-b']) {
+    const result = runPick(context, {
+      ...stockedOut,
+      refusals: 1000,
+      startOnline: false,
+      others: { 'runner-b': 'RUNNING' },
+      env: { RUNNER_INSTANCES: instances, SPOT_WAIT_SECONDS: '2', SPOT_SLEEP: '0' },
+    });
+    assert.equal(result.label, 'ubuntu-latest', result.log);
+    assert.ok(countStarts(result.gcloud) > 1, result.gcloud);
+    assert.match(result.reason ?? '', /runner-a did not start: no spot capacity/);
+  }
+});
+
+test('the waits of the pick and of the keepalive fit in their jobs', () => {
+  const { on, jobs } = readYaml('../../.github/workflows/gradle-ci.yml');
+  const pick = jobs['pick-runner'].steps.find((step: any) => step.id === 'pick');
+  const script = readFileSync(SCRIPT, 'utf8');
+  const seconds = (name: string): number => Number(new RegExp(`\\$\\{${name}:-(\\d+)\\}`).exec(script)?.[1]);
+  const input = on.workflow_call.inputs['stockout-wait-seconds'];
+  assert.equal(input.default, 300);
+  assert.equal(seconds('SPOT_WAIT_SECONDS'), 300);
+  assert.equal(pick.env.SPOT_WAIT_SECONDS, '${{ inputs.stockout-wait-seconds }}');
+  assert.ok(seconds('SPOT_WAIT_SECONDS') + seconds('WAIT_SECONDS') <= seconds('START_DEADLINE_SECONDS'));
+  assert.ok(seconds('START_DEADLINE_SECONDS') < pick['timeout-minutes'] * 60);
+  assert.ok(pick['timeout-minutes'] < jobs['pick-runner']['timeout-minutes']);
+  const { keepalive } = readYaml('../../.github/workflows/runner-keepalive.yml').jobs;
+  assert.match(readFileSync(KEEP, 'utf8'), /SPOT_WAIT_SECONDS:-300\}/);
+  assert.ok(300 + seconds('WAIT_SECONDS') < (keepalive['timeout-minutes'] * 60) / 1.5);
+});
+
 test('no start path can create a non-spot instance', () => {
   for (const path of START_FILES) {
     const text = readFileSync(path, 'utf8');
     assert.doesNotMatch(text, /provisioning-model=STANDARD|--provisioning-model STANDARD/i);
-    assert.doesNotMatch(text, /--no-preemptible/);
+    assert.doesNotMatch(text, /--no-preemptible|set-scheduling/);
+    assert.doesNotMatch(text.replaceAll(/^\s*#.*$/gm, ''), /STANDARD/);
     for (const line of text.split('\n')) {
       if (/\binstances create\b/.test(line)) {
         assert.match(line, /SPOT|--preemptible/);
@@ -379,7 +536,8 @@ function runKeep(
     instances = 'runner-a',
     describe,
     online = true,
-  }: { instances?: string; describe: string; online?: boolean },
+    env = {},
+  }: { instances?: string; describe: string; online?: boolean | string; env?: Readonly<Record<string, string>> },
 ) {
   const directory = temporaryDirectory(context);
   const bin = join(directory, 'bin');
@@ -396,6 +554,7 @@ function runKeep(
     `,
   );
   writeMock(bin, 'gcloud', describe);
+  writeSleep(directory, bin);
   const started = join(directory, 'gcloud.log');
   const result = spawnSync('bash', [KEEP], {
     cwd: directory,
@@ -411,6 +570,7 @@ function runKeep(
       REPO_VISIBILITY: 'private',
       WAIT_SECONDS: '0',
       WAIT_SLEEP: '0',
+      ...env,
     },
     encoding: 'utf8',
   });
@@ -484,4 +644,55 @@ test('keepalive continues after a describe failure', (context) => {
   });
   assert.notEqual(result.status, 0, result.log);
   assert.match(result.gcloud, /instances start runner-a/);
+});
+
+function stockoutKeep(
+  context: TestContext,
+  refusals: number,
+  { env = {}, online = true }: { env?: Readonly<Record<string, string>>; online?: boolean | string } = {},
+) {
+  const directory = temporaryDirectory(context);
+  return runKeep(context, {
+    instances: 'runner-b\nrunner-a',
+    env,
+    online,
+    describe: `
+      printf '%s\\n' "$*" >> gcloud.log
+      if [[ $* == *'--format=json'* ]]; then
+        printf '%s\\n' '{"status":"TERMINATED","scheduling":{"provisioningModel":"SPOT","preemptible":false}}'
+        exit 0
+      fi
+      if [[ $* == *'instances start runner-b '* ]]; then
+${refuseStarts(directory, refusals, STOCKOUT)}
+      fi
+      exit 0
+    `,
+  });
+}
+
+test('keepalive starts the other hosts before it retries a stockout', (context) => {
+  const result = stockoutKeep(context, 1);
+  const starts = [...result.gcloud.matchAll(/instances start (\S+)/g)].map(([, name]) => name);
+  assert.deepEqual(starts, ['runner-b', 'runner-a', 'runner-b'], result.log);
+  assert.doesNotMatch(result.log, /::error::runner-b did not start/);
+  assert.match(result.log, /::error::Runner runner-b did not come online/);
+});
+
+test('keepalive counts a runner that was online only while it retried a stockout', (context) => {
+  const result = stockoutKeep(context, 2, {
+    online: '"$(if [[ $(wc -l < sleep.log) -eq 1 ]]; then echo true; else echo false; fi)"',
+  });
+  assert.equal(countStarts(result.gcloud, 'runner-b'), 3, result.log);
+  assert.doesNotMatch(result.log, /Runner runner-a did not come online/);
+  assert.match(result.log, /Runner runner-b did not come online/);
+});
+
+test('keepalive names a lasting stockout and still checks the other hosts', (context) => {
+  const result = stockoutKeep(context, 1000, { env: { SPOT_WAIT_SECONDS: '0' } });
+  assert.equal(result.status, 1, result.log);
+  assert.equal(countStarts(result.gcloud, 'runner-b'), 1);
+  assert.equal(countStarts(result.gcloud), 1);
+  assert.match(result.log, /::error::runner-b did not start: no spot capacity in example-zone/);
+  assert.doesNotMatch(result.log, /did not come online/);
+  assert.doesNotMatch(result.gcloud, /STANDARD/);
 });

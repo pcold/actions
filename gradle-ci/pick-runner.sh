@@ -4,6 +4,8 @@ set -euo pipefail
 
 hosted_label=${HOSTED_LABEL:-ubuntu-latest}
 self_hosted_label=${SELF_HOSTED_LABEL:-self-hosted}
+stockouts=''
+start_failure=''
 
 choose() {
   echo "label=$1" >> "$GITHUB_OUTPUT"
@@ -54,17 +56,50 @@ online_named() {
     <<< "$runners" | grep -qx true
 }
 
+spot_status() {
+  local json
+  json=$(gcloud compute instances describe "$1" --project "$CLOUD_PROJECT" --zone "$CLOUD_ZONE" --format=json) || return 1
+  jq -er 'select(.scheduling.provisioningModel == "SPOT" or .scheduling.preemptible == true) | .status // "UNKNOWN"' <<< "$json"
+}
+
+is_up() {
+  [[ $1 == RUNNING || $1 == PROVISIONING || $1 == STAGING ]]
+}
+
+is_stockout() {
+  grep -qF -e RESOURCE_POOL_EXHAUSTED -e POOL_CAPACITY_INSUFFICIENT \
+    -e 'does not have enough resources available' -e 'is currently unavailable in the' <<< "$1"
+}
+
 # Every start path goes through here. A VM that is not spot is never started, and nothing is created as STANDARD.
 start_spot() {
-  local instance=$1 json model preemptible
-  json=$(gcloud compute instances describe "$instance" --project "$CLOUD_PROJECT" --zone "$CLOUD_ZONE" --format=json)
-  model=$(jq -r '.scheduling.provisioningModel // empty' <<< "$json")
-  preemptible=$(jq -r '.scheduling.preemptible // false' <<< "$json")
-  if [[ $model != SPOT && $preemptible != true ]]; then
-    echo "Refusing to start ${instance}: it is not a spot instance."
+  local instance=$1 status output described=0
+  status=$(spot_status "$instance") || described=$?
+  if ((described != 0)); then
+    start_failure="${instance} was not started: it is not a spot instance."
+    if ((described == 1)); then
+      start_failure="${instance} was not started: it could not be described."
+    fi
+    echo "$start_failure"
     return 1
   fi
-  gcloud compute instances start "$instance" --project "$CLOUD_PROJECT" --zone "$CLOUD_ZONE"
+  if is_up "$status"; then
+    echo "${instance} is already up: ${status}."
+    return 0
+  fi
+  if output=$(gcloud compute instances start "$instance" --project "$CLOUD_PROJECT" --zone "$CLOUD_ZONE" 2>&1); then
+    printf '%s\n' "$output"
+    return 0
+  fi
+  printf '%s\n' "$output"
+  if is_stockout "$output"; then
+    start_failure="${instance} did not start: no spot capacity in ${CLOUD_ZONE}."
+    echo "$start_failure"
+    return 2
+  fi
+  start_failure="${instance} did not start: gcloud refused the start."
+  echo "$start_failure"
+  return 1
 }
 
 wait_online() {
@@ -82,10 +117,10 @@ wait_online() {
 }
 
 wait_named() {
-  local instance deadline=$((SECONDS + ${WAIT_SECONDS:-180}))
+  local instance ready missing=0 deadline=$((SECONDS + ${WAIT_SECONDS:-180}))
   while read -r instance; do
     [[ -z $instance ]] && continue
-    local ready=false
+    ready=false
     while ((SECONDS < deadline)); do
       if online_named "$instance"; then
         ready=true
@@ -95,13 +130,14 @@ wait_named() {
     done
     if [[ $ready != true ]] && ! online_named "$instance"; then
       echo "::error::Runner ${instance} did not come online."
-      return 1
+      missing=1
     fi
-  done <<< "$RUNNER_INSTANCES"
+  done <<< "$1"
+  return "$missing"
 }
 
 start_one() {
-  local instance
+  local instance result stocked_out pending=${RUNNER_INSTANCES:-}
   if [[ -z ${CLOUD_CREDENTIALS:-} || -z ${CLOUD_PROJECT:-} || -z ${CLOUD_ZONE:-} || -z ${RUNNER_INSTANCES:-} ]]; then
     return 1
   fi
@@ -111,16 +147,35 @@ start_one() {
   gcloud auth activate-service-account --key-file="$key" >/dev/null
   rm -f "$key"
   START_DEADLINE=$((SECONDS + ${START_DEADLINE_SECONDS:-720}))
-  while read -r instance; do
-    [[ -z $instance ]] && continue
-    if ((SECONDS >= START_DEADLINE)); then
+  STOCKOUT_DEADLINE=$((SECONDS + ${SPOT_WAIT_SECONDS:-300}))
+  local latest=$((START_DEADLINE - ${WAIT_SECONDS:-180}))
+  if ((STOCKOUT_DEADLINE > latest)); then
+    STOCKOUT_DEADLINE=$latest
+  fi
+  while true; do
+    stocked_out=''
+    stockouts=''
+    while read -r instance; do
+      [[ -z $instance ]] && continue
+      if ((SECONDS >= START_DEADLINE)); then
+        return 1
+      fi
+      result=0
+      start_spot "$instance" || result=$?
+      if ((result == 0)) && wait_online; then
+        return 0
+      fi
+      if ((result == 2)); then
+        stocked_out+="${instance}"$'\n'
+        stockouts+=" ${start_failure}"
+      fi
+    done <<< "$pending"
+    pending=$stocked_out
+    if [[ -z $pending ]] || ((SECONDS + ${SPOT_SLEEP:-20} >= STOCKOUT_DEADLINE)); then
       return 1
     fi
-    if start_spot "$instance" && wait_online; then
-      return 0
-    fi
-  done <<< "$RUNNER_INSTANCES"
-  return 1
+    sleep "${SPOT_SLEEP:-20}"
+  done
 }
 
 pick() {
@@ -161,7 +216,7 @@ pick() {
   fi
 
   if [[ ${MAY_START:-} == true ]]; then
-    hosted "Hosted: no spot runner came online." warn
+    hosted "Hosted: no spot runner came online.${stockouts}" warn
   else
     hosted "Hosted: no matching runner is online." warn
   fi

@@ -26,31 +26,45 @@ gcloud auth activate-service-account --key-file="$key" >/dev/null
 rm -f "$key"
 
 failed=0
+up=''
+pending=$RUNNER_INSTANCES
+last_retry=$((SECONDS + ${SPOT_WAIT_SECONDS:-300}))
+while true; do
+  stocked_out=''
+  while read -r instance; do
+    [[ -z $instance ]] && continue
+    result=0
+    start_spot "$instance" || result=$?
+    case $result in
+      0) up+="${instance}"$'\n' ;;
+      2) stocked_out+="${instance}"$'\n' ;;
+      *)
+        echo "::error::${start_failure}"
+        failed=1
+        ;;
+    esac
+  done <<< "$pending"
+  pending=$stocked_out
+  if [[ -z $pending ]] || ((SECONDS + ${SPOT_SLEEP:-20} >= last_retry)); then
+    break
+  fi
+  sleep "${SPOT_SLEEP:-20}"
+  not_seen=''
+  while read -r instance; do
+    if [[ -n $instance ]] && ! online_named "$instance"; then
+      not_seen+="${instance}"$'\n'
+    fi
+  done <<< "$up"
+  up=$not_seen
+done
+
 while read -r instance; do
   [[ -z $instance ]] && continue
-  if ! json=$(gcloud compute instances describe "$instance" --project "$CLOUD_PROJECT" --zone "$CLOUD_ZONE" --format=json); then
-    echo "::error::Could not describe ${instance}."
-    failed=1
-    continue
-  fi
-  model=$(jq -r '.scheduling.provisioningModel // empty' <<< "$json")
-  preemptible=$(jq -r '.scheduling.preemptible // false' <<< "$json")
-  if [[ $model != SPOT && $preemptible != true ]]; then
-    echo "::error::${instance} is not a spot instance."
-    failed=1
-    continue
-  fi
-  status=$(jq -r '.status // empty' <<< "$json")
-  if [[ $status == RUNNING ]]; then
-    echo "${instance} is already running."
-    continue
-  fi
-  if ! start_spot "$instance"; then
-    failed=1
-  fi
-done <<< "$RUNNER_INSTANCES"
+  echo "::error::${instance} did not start: no spot capacity in ${CLOUD_ZONE}."
+  failed=1
+done <<< "$pending"
 
-if ! wait_named; then
+if ! wait_named "$up"; then
   echo "::error::A listed runner did not come online. GitHub may have deleted its registration."
   failed=1
 fi
