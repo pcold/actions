@@ -14,7 +14,7 @@ jobs:
   mark-ready:
     name: Mark ready
     if: >-
-      inputs.enabled && github.event.pull_request.draft &&
+      inputs.enabled &&
       github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -35,7 +35,7 @@ jobs:
         with:
           node-version: '24'
           package-manager-cache: false
-      - name: Mark the draft ready if its gates pass
+      - name: Mark the draft ready, or return it to draft
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}

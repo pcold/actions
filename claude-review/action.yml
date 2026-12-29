@@ -32,7 +32,7 @@ inputs:
   timeout-minutes: { default: '25', description: Minutes before the review stops as incomplete }
   nits-block:
     default: 'false'
-    description: true if a NIT blocks the head-review gate, like a DEFECT. false, the default, leaves NITs non-blocking
+    description: true if a NIT blocks the head-review gate and the verdict check. false, the default, lets NITs pass
   mcp-tools: { default: '', description: Comma-separated tools of the repo's .mcp.json servers that the agent may call }
   review-auth: { default: '', description: Who pays - sub (the default) a Claude subscription or api the Console credits }
   claude-code-oauth-token: { default: '', description: For `sub` only }

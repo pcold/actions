@@ -102,6 +102,8 @@ export function composeSummary({ findings, notes }: Outcome, head: string, nitsB
         ? 'PROCEED WITH JUSTIFICATIONS'
         : 'CLEAN';
   return [
+    `### Verdict: ${verdict} at \`${head.slice(0, 7)}\``,
+    '',
     notes,
     '',
     `**Verdict: ${verdict}** at \`${head.slice(0, 7)}\``,
@@ -264,10 +266,39 @@ export function lastCompletedReview(pull: string): CompletedReview | undefined {
 
 const VERDICT = /^\*\*Verdict: ([A-Z ]+)\*\* at `([0-9a-f]{7})`\r?$/gm;
 
-export function verdictAt(pull: string, head: string): string | undefined {
+export interface LatestReview {
+  readonly last: CompletedReview | undefined;
+  readonly verdict: string | undefined;
+}
+
+export function latestReview(pull: string): LatestReview {
   const summary = findSummary(pull);
+  const last = recordIn(summary);
   const [, verdict, at] = [...(summary?.body ?? '').matchAll(VERDICT)].at(-1) ?? [];
-  return recordIn(summary)?.head === head && at === head.slice(0, 7) ? verdict : undefined;
+  return { last, verdict: at === last?.head.slice(0, 7) ? verdict : undefined };
+}
+
+export function verdictAt({ last, verdict }: LatestReview, head: string): string | undefined {
+  return last?.head === head ? verdict : undefined;
+}
+
+const STALE = /^### STALE .*\r?\n<details><summary>.*<\/summary>\r?\n\r?\n([\s\S]*)\r?\n\r?\n<\/details>\s*$/;
+
+export function refreshSummary(pull: string, head: string): void {
+  const summary = findSummary(pull);
+  const [record] = RECORD.exec(summary?.body ?? '') ?? [];
+  if (!summary || !record) {
+    return;
+  }
+  const text = summary.body.slice(record.length);
+  const review = STALE.exec(text)?.[1] ?? text;
+  const [, , at] = [...review.matchAll(VERDICT)].at(-1) ?? [];
+  const heading = `### STALE (reviewed ${at}, head is ${head.slice(0, 7)})`;
+  const collapsed = `<details><summary>The review of ${at}</summary>\n\n${review}\n\n</details>`;
+  const fresh = !at || head.startsWith(at) ? review : `${heading}\n${collapsed}`;
+  if (fresh !== text) {
+    gh(`issues/comments/${summary.id}`, ['--method', 'PATCH'], { body: `${record}${fresh}` });
+  }
 }
 
 export function upsertSummary(pull: string, summary: string, completed?: CompletedReview): void {
@@ -279,8 +310,9 @@ export function upsertSummary(pull: string, summary: string, completed?: Complet
 }
 
 /** The pull request's base and head now: a retarget or a push leaves the event's behind. */
-export function pullTips(pull: string): { readonly base: string; readonly head: string } {
-  return JSON.parse(gh(`pulls/${pull}`, ['--jq', '{base: .base.sha, head: .head.sha} | tojson']));
+export function pullTips(pull: string): { readonly base: string; readonly head: string; readonly requested: boolean } {
+  const tips = '{base: .base.sha, head: .head.sha, requested: any(.labels[]?; .name == "re-review")} | tojson';
+  return JSON.parse(gh(`pulls/${pull}`, ['--jq', tips]));
 }
 
 export function describedPull(pull: string): DescribedPull {
