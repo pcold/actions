@@ -23,8 +23,8 @@ export function patchOf(base: string, head: string, cwd: string, ...flags: reado
   return id;
 }
 
-function mergedTree(parents: readonly string[], cwd: string): string | undefined {
-  const args = [`--attr-source=${EMPTY_TREE}`, 'merge-tree', '--write-tree', '--no-messages', ...parents];
+function mergedTree(attributes: string, parents: readonly string[], cwd: string): string | undefined {
+  const args = [`--attr-source=${attributes}`, 'merge-tree', '--write-tree', '--no-messages', ...parents];
   const { status, stdout, stderr } = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: Infinity });
   if (status !== 0 && status !== 1) {
     throw new Error(`git merge-tree failed for ${parents.join(' and ')}: ${stderr}`);
@@ -49,11 +49,12 @@ export function checkMerge(base: string, head: string, cwd: string): MergeCheck 
   if (!isAncestor(merged, base, cwd)) {
     return { parent, refusal: `${commit} merges ${merged}, which is not on ${base}.` };
   }
-  const tree = mergedTree([parent, merged], cwd);
-  if (!tree) {
+  const trees = [EMPTY_TREE, parent, merged].map((attributes) => mergedTree(attributes, [parent, merged], cwd));
+  if (trees.includes(undefined)) {
     return { parent, refusal: `${commit} settles a conflict, and no review covers how.` };
   }
-  if (tree !== git(cwd, 'rev-parse', `${commit}^{tree}`).trim()) {
+  const committed = git(cwd, 'rev-parse', `${commit}^{tree}`).trim();
+  if (trees.some((tree) => tree !== committed)) {
     return { parent, refusal: `${commit} has an edit that the merge does not make.` };
   }
   const [before, after] = [parent, commit].map((tip) => patchOf(base, tip, cwd, '--unified=0'));

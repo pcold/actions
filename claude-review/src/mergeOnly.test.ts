@@ -148,6 +148,20 @@ const UNREVIEWED: Record<string, readonly [push: (pull: Pull) => unknown, refusa
   ],
 };
 
+for (const side of ['pull request', 'base']) {
+  for (const rule of ['-merge', 'merge=binary']) {
+    UNREVIEWED[`a file that the ${side} marks as ${rule}, blended by hand,`] = [
+      (pull) => {
+        const attributes = { '.gitattributes': `*.txt ${rule}\n` };
+        pull.commit(side === 'base' ? {} : attributes);
+        pull.advanceBase({ 'a.txt': text({ 2: 'theirs' }), ...(side === 'base' ? attributes : {}) });
+        return pull.merge({ 'a.txt': text({ 2: 'theirs', 15: 'ours' }) });
+      },
+      /settles a conflict/,
+    ];
+  }
+}
+
 for (const [push, [run, refusal]] of Object.entries(UNREVIEWED)) {
   test(`${push} is not merge-only`, (context) => {
     const pull = pullRequest(context);
