@@ -296,6 +296,36 @@ The action fails before it posts anything if one of these variables has a value 
 
 It also refuses the other path's credentials. On `sub`, those are the federation rule ID and the organization ID. On `api`, that is the subscription's OAuth token. The action reads these credentials only from its inputs, so it ignores a job variable such as `CLAUDE_CODE_OAUTH_TOKEN`.
 
+## `pr-description.yml`
+
+This reusable workflow fails a pull request whose description says too little. It checks drafts too. It needs no secret, and it never checks out the pull request of a repository that calls it.
+
+```yaml
+name: PR description
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, ready_for_review]
+
+jobs:
+  description:
+    permissions:
+      contents: read
+      pull-requests: read
+    uses: pcold/actions/.github/workflows/pr-description.yml@main
+```
+
+The check is named `description / PR description`. The first part is the ID of the job in your workflow. Keep `edited` and `synchronize` in `types`: without `edited`, a corrected description does not run the check again, and without `synchronize`, a push leaves the new head without the check.
+
+The title must start with a ticket ID, such as `ABC-123: `. The description must have all of these:
+
+- **A ticket line.** One line is `Ticket: ABC-123`, with the ID from the title and nothing else.
+- **No other ticket ID.** Links and code count. Names such as `UTF-8` and `SHA-256` do not: the check ignores the prefixes `AES`, `CVE`, `CWE`, `ECMA`, `ES`, `GPT`, `HTTP`, `ISO`, `JDK`, `PEP`, `RFC`, `RSA`, `SHA`, `TLS`, and `UTF`, unless the title's ID has the same prefix. Write any other such name without the hyphen.
+- **Enough prose.** `minimum-words` sets the number of words, and the default is `60`. Headings, fenced code, URLs, and the ticket line do not count.
+- **A `Verified` or `Not verified` section** that says what was and was not run. The label is a heading or a line of its own, or it starts a line and ends with a colon. Prose must follow it. The check cannot tell whether the section is true.
+
+The check ignores HTML comments, `Co-authored-by` lines, and the footers that Claude Code and Cursor add. It reports each problem as its own error. A pull request that Dependabot wrote passes without a check of its description.
+
 ## `gradle-ci.yml`
 
 This reusable workflow runs Gradle for a pull request or a push. It skips Gradle when only documentation changed. The skipped run still reports the check, so you can require the check. By default it runs on `ubuntu-latest`. A private repository can opt in to a self-hosted runner.

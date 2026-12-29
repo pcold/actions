@@ -165,7 +165,7 @@ jobs:
             if [[ ! $path ]]; then continue; fi
             # Git also matches a path without a wildcard as a directory: LICENSE would hide license/App.java. The
             # backslash makes it a pattern, which has to match the whole path, but git ignores no case after one.
-            if [[ $path != *['*?[\']* ]]; then path="\\${path,,}"; fi
+            if [[ $path != *['*?[\']* ]]; then path="\\$(tr '[:upper:]' '[:lower:]' <<< "$path")"; fi
             paths+=(":(top,exclude,glob,icase)$path")
           done <<< "$DOCS_PATHS"
           if git diff --quiet --no-ext-diff --no-textconv --ignore-submodules=none HEAD^1 HEAD -- "${paths[@]}"; then
