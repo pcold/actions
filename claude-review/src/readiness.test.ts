@@ -53,6 +53,10 @@ const STAYS: Record<string, readonly [change: Partial<ReadinessInput>, reason: R
     { checks: [{ ...green, id: 3, result: 'FAILURE' }, green] },
     /did not pass: FAILURE/,
   ],
+  'a red status beside a green check of the same name': [
+    { checks: [green, { ...green, id: 0, result: 'FAILURE' }] },
+    /did not pass: FAILURE/,
+  ],
   'no known required check': [{ requiredChecks: [] }, /requires no checks/],
   'an unresolved finding': [{ threads: [nit, defect] }, /threads: 1\./],
   'an unresolved thread of a person': [{ threads: [{ ...nit, authors: ['someone'] }] }, /threads: 1\./],
@@ -77,7 +81,13 @@ for (const [state, [change, reason]] of Object.entries(STAYS)) {
 }
 
 test('it waits only for a required check that has not finished', () => {
-  for (const checks of [[], [{ ...green, result: 'IN_PROGRESS' }], [green, { ...green, id: 3, result: 'QUEUED' }]]) {
+  const unfinished = [
+    [],
+    [{ ...green, result: 'IN_PROGRESS' }],
+    [green, { ...green, id: 3, result: 'QUEUED' }],
+    [green, { ...green, id: 0, result: 'PENDING' }],
+  ];
+  for (const checks of unfinished) {
     assert.equal(judgeReadiness({ ...passing, checks }).action, 'wait');
   }
 });
@@ -86,8 +96,7 @@ const GH = `case "$*" in
   *statusCheckRollup*)
     [[ $* == *"head=${head}"* ]] || exit 1
     jq -r "\${@: -1}" checks
-    [ ! -e nextChecks ] || mv nextChecks checks
-    [ ! -e pushed ] || mv pushed pull ;;
+    if [ -e nextChecks ]; then mv nextChecks checks; elif [ -e pushed ]; then mv pushed pull; fi ;;
   *reviewThreads*)
     [ ! -e finished ] || cp finished comments
     jq -r "\${@: -1}" threads ;;
@@ -201,6 +210,7 @@ for (const [state, [files, reason]] of Object.entries(LEFT)) {
     assert.deepEqual([status, log], [0, ''], output);
     assert.match(output, /^::notice title=Not marked ready::/m);
     assert.match(output, reason);
+    assert.equal(/^The check "gradle check" has not finished: IN_PROGRESS\.$/m.test(output), 'nextChecks' in files);
   });
 }
 

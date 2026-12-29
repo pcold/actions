@@ -33,6 +33,7 @@ export interface Readiness {
   readonly reasons: readonly string[];
 }
 
+const STATUS_ID = 0;
 const READY_VERDICTS = ['CLEAN', 'PROCEED WITH JUSTIFICATIONS'];
 const PASSED = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
 const FAILED = ['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STALE', 'STARTUP_FAILURE'];
@@ -55,8 +56,13 @@ export function judgeReadiness(input: ReadinessInput): Readiness {
   const marker = holdMarker.toLowerCase();
   const held = marker !== '' && [pull.title, pull.body].some((text) => text.toLowerCase().includes(marker));
   const unresolved = threads.filter((thread) => !thread.resolved && !isUnansweredNit(thread)).length;
-  const latest = new Map([...checks].sort((a, b) => a.id - b.id).map(({ name, result }) => [name, result]));
-  const resultOf = (name: string): string => latest.get(name) ?? 'not reported';
+  const ordered = [...checks].sort((a, b) => a.id - b.id);
+  const latest = [...new Map(ordered.map((check) => [`${check.id === STATUS_ID} ${check.name}`, check])).values()];
+  const resultOf = (name: string): string => {
+    const results = latest.filter((check) => check.name === name).map(({ result }) => result);
+    const failed = results.find((result) => FAILED.includes(result));
+    return failed ?? results.find((result) => !PASSED.includes(result)) ?? results[0] ?? 'not reported';
+  };
   const unfinished = requiredChecks.filter((name) => ![...PASSED, ...FAILED].includes(resultOf(name)));
   const blockers = [
     ...(held ? [`Its title or description contains ${holdMarker}.`] : []),
@@ -115,7 +121,7 @@ const CHECKS = `query($owner: String!, $name: String!, $head: GitObjectID!, $end
   }
 }`;
 const EACH_CHECK = `.data.repository.object.statusCheckRollup.contexts.nodes[]? | {
-  name: (.name // .context), id: (.databaseId // 0), result: (.conclusion // .state // .status)
+  name: (.name // .context), id: (.databaseId // ${STATUS_ID}), result: (.conclusion // .state // .status)
 } | tojson`;
 
 export function readinessOf(
