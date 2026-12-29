@@ -264,10 +264,28 @@ export function lastCompletedReview(pull: string): CompletedReview | undefined {
 
 const VERDICT = /^\*\*Verdict: ([A-Z ]+)\*\* at `([0-9a-f]{7})`\r?$/gm;
 
-export function verdictAt(pull: string, head: string): string | undefined {
+const RUNNING = /^\*\*Review running\*\* at `[0-9a-f]{7}`\s*$/m;
+
+export interface LatestReview {
+  readonly last: CompletedReview | undefined;
+  readonly verdict: string | undefined;
+  readonly running: boolean;
+}
+
+export function latestReview(pull: string): LatestReview {
   const summary = findSummary(pull);
-  const [, verdict, at] = [...(summary?.body ?? '').matchAll(VERDICT)].at(-1) ?? [];
-  return recordIn(summary)?.head === head && at === head.slice(0, 7) ? verdict : undefined;
+  const body = summary?.body ?? '';
+  const last = recordIn(summary);
+  const [, verdict, at] = [...body.matchAll(VERDICT)].at(-1) ?? [];
+  return {
+    last,
+    verdict: at !== undefined && at === last?.head.slice(0, 7) ? verdict : undefined,
+    running: verdict === undefined && RUNNING.test(body),
+  };
+}
+
+export function verdictAt({ last, verdict }: Pick<LatestReview, 'last' | 'verdict'>, head: string): string | undefined {
+  return last?.head === head ? verdict : undefined;
 }
 
 export function upsertSummary(pull: string, summary: string, completed?: CompletedReview): void {

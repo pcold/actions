@@ -1,6 +1,8 @@
-import { gh, severityPrefix, verdictAt } from './review.ts';
+import { gh, latestReview, severityPrefix, verdictAt } from './review.ts';
+import type { LatestReview } from './review.ts';
 import { POSTER, rowsOf, threadsOf } from './staleThreads.ts';
 import type { Thread } from './staleThreads.ts';
+import { isAtCap, passesAt, READY_VERDICTS, VERDICT_CHECK } from './verdict.ts';
 
 export interface PullState {
   readonly open: boolean;
@@ -34,12 +36,23 @@ export interface Readiness {
 }
 
 const STATUS_ID = 0;
-const READY_VERDICTS = ['CLEAN', 'PROCEED WITH JUSTIFICATIONS'];
 const PASSED = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
 const FAILED = ['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STALE', 'STARTUP_FAILURE'];
 
 function isUnansweredNit({ opening, authors }: ReadinessInput['threads'][number]): boolean {
   return opening.startsWith(severityPrefix('NIT')) && authors.every((author) => author === POSTER);
+}
+
+export function returnsToDraft(
+  latest: LatestReview,
+  { open, draft, head: currentHead }: Pick<PullState, 'open' | 'draft' | 'head'>,
+  head: string,
+): boolean {
+  return open && !draft && currentHead === head && isAtCap(latest) && !latest.running && !passesAt(latest, head);
+}
+
+function isVerdictCheck({ name }: Check): boolean {
+  return name === VERDICT_CHECK || name.endsWith(` / ${VERDICT_CHECK}`);
 }
 
 export function judgeReadiness(input: ReadinessInput): Readiness {
@@ -63,14 +76,15 @@ export function judgeReadiness(input: ReadinessInput): Readiness {
     const failed = results.find((result) => FAILED.includes(result));
     return failed ?? results.find((result) => !PASSED.includes(result)) ?? results[0] ?? 'not reported';
   };
-  const unfinished = requiredChecks.filter((name) => ![...PASSED, ...FAILED].includes(resultOf(name)));
+  const gates = [...new Set([...requiredChecks, ...checks.filter(isVerdictCheck).map(({ name }) => name)])];
+  const unfinished = gates.filter((name) => ![...PASSED, ...FAILED].includes(resultOf(name)));
   const blockers = [
     ...(held ? [`Its title or description contains ${holdMarker}.`] : []),
     ...(verdict === undefined ? [`No completed review has a verdict at ${head}.`] : []),
     ...(verdict !== undefined && !READY_VERDICTS.includes(verdict) ? [`The review verdict is ${verdict}.`] : []),
     ...(unresolved > 0 ? [`Unresolved review threads: ${unresolved}.`] : []),
     ...(requiredChecks.length === 0 ? ['The base branch requires no checks. Set required-checks.'] : []),
-    ...requiredChecks
+    ...gates
       .filter((name) => FAILED.includes(resultOf(name)))
       .map((name) => `The check "${name}" did not pass: ${resultOf(name)}.`),
   ];
@@ -129,7 +143,7 @@ export function readinessOf(
   settings: Pick<ReadinessInput, 'head' | 'base' | 'holdMarker' | 'requiredChecks'>,
 ): Readiness {
   const checks = rowsOf<Check>(CHECKS, EACH_CHECK, '-f', `head=${settings.head}`);
-  const verdict = verdictAt(pull, settings.head);
+  const verdict = verdictAt(latestReview(pull), settings.head);
   const threads = threadsOf(pull);
   return judgeReadiness({ ...settings, checks, threads, verdict, pull: pullState(pull) });
 }

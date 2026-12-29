@@ -37,6 +37,7 @@ jobs:
   # Runs the pull request's code with contents: write. Only people who can push here get that token: a fork's is read-only.
   resolve-threads:
     needs: review
+    if: ${{ !cancelled() }}
     permissions:
       contents: write
       pull-requests: write

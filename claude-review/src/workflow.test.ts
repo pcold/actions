@@ -7,11 +7,12 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 
 import { readYaml } from './fixtures.ts';
+import { VERDICT_CHECK } from './verdict.ts';
 
 const GITHUB_DIRECTORY = join(import.meta.dirname, '../../.github');
 const action = readYaml('../action.yml');
 const workflow = readYaml('../../.github/workflows/claude-review.yml');
-const { decide, review } = workflow.jobs;
+const { decide, review, verdict } = workflow.jobs;
 const steps: readonly any[] = review.steps;
 const reviewStep = steps.find(({ uses }) => uses?.startsWith('./'));
 const labelStep = steps.find(({ run }) => run?.includes('labels/re-review'));
@@ -32,10 +33,11 @@ test("the workflow takes the action's inputs, with their defaults, and passes ea
   });
 });
 
-test('the check that callers require keeps one fixed name', () => {
-  assert.deepEqual(Object.keys(workflow.jobs), ['decide', 'review']);
-  assert.deepEqual([decide.name, review.name], ['Decide', 'Claude review']);
-  assert.equal(review.strategy, undefined);
+test('the checks that callers require keep their fixed names', () => {
+  assert.deepEqual(Object.keys(workflow.jobs), ['decide', 'review', 'verdict']);
+  const names = [decide.name, review.name, verdict.name];
+  assert.deepEqual(names, ['Decide', 'Claude review', VERDICT_CHECK]);
+  assert.deepEqual([review.strategy, verdict.strategy], [undefined, undefined]);
 });
 
 test('the job may write to the pull request and mint an identity token, and nothing more', () => {
@@ -147,6 +149,17 @@ test('the resolver runs the action from its own commit, never checks out the pul
   });
 });
 
+test('the verdict is judged after every review, even a skipped or cancelled one, by a job that may only read', () => {
+  assert.deepEqual([verdict.needs, verdict.if, verdict.concurrency], ['review', 'always()', undefined]);
+  assert.equal(verdict['continue-on-error'], undefined);
+  assert.deepEqual(verdict.permissions, { contents: 'read', 'pull-requests': 'read' });
+  assert.deepEqual(stepsOf(verdict), {
+    checkouts: [OWN_CHECKOUT],
+    node: [{ 'node-version': '24', 'package-manager-cache': false }],
+    rest: [{ env: PULL_REQUEST, run: 'node .claude-review-action/claude-review/src/judge.ts' }],
+  });
+});
+
 const markReady = readYaml('../../.github/workflows/mark-ready.yml');
 const { 'mark-ready': marker } = markReady.jobs;
 
@@ -171,7 +184,7 @@ test('the marker is one job that runs the action from its own commit and never c
   });
 });
 
-test('the marker runs only for a draft of this repository whose caller did not opt out', () => {
+test('the marker runs only for a pull request of this repository whose caller did not opt out', () => {
   const runs = (enabled: boolean, draft: boolean, from: string): unknown =>
     new Function('inputs', 'github', `return ${marker.if}`)(
       { enabled },
@@ -179,9 +192,9 @@ test('the marker runs only for a draft of this repository whose caller did not o
     );
   assert.equal(markReady.on.workflow_call.inputs.enabled.default, true);
   assert.equal(runs(true, true, 'o/r'), true);
+  assert.equal(runs(true, false, 'o/r'), true);
   for (const [enabled, draft, from] of [
     [false, true, 'o/r'],
-    [true, false, 'o/r'],
     [true, true, 'fork/r'],
   ] as const) {
     assert.equal(runs(enabled, draft, from), false);
@@ -309,7 +322,7 @@ test('a push here fails the head check of any pull request until its new head is
   assert.deepEqual(on.pull_request.types, ['opened', 'reopened', 'labeled', 'synchronize', 'edited']);
   const { needs, if: condition, with: inputs } = jobs['head-review'];
   assert.deepEqual([needs, condition, inputs], ['review', 'always()', { 'high-risk-changed-files': '1' }]);
-  assert.deepEqual([jobs['resolve-threads'].needs, jobs['resolve-threads'].if], ['review', undefined]);
+  assert.deepEqual([jobs['resolve-threads'].needs, jobs['resolve-threads'].if], ['review', '${{ !cancelled() }}']);
 });
 
 test('this repository calls the review for its own branches, and for no label but re-review', () => {

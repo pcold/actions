@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 
-import { recordLine, runWithoutPackages } from './fixtures.ts';
+import { historyLine, recordLine, runWithoutPackages } from './fixtures.ts';
 import type { EntryRun } from './fixtures.ts';
 import { judgeReadiness } from './readiness.ts';
 import type { Check, ReadinessInput } from './readiness.ts';
@@ -13,6 +13,7 @@ const BOT = 'github-actions';
 const pull = { open: true, draft: true, title: 'Add a thing', body: 'It adds it.', head, base: 'main' };
 const green: Check = { name: 'gradle check', id: 2, result: 'SUCCESS' };
 const nit = { resolved: false, opening: '**NIT** [style] Rename.', authors: [BOT] };
+const verdictCheck: Check = { name: 'review / Review verdict', id: 5, result: 'SUCCESS' };
 const defect = { ...nit, opening: '**DEFECT** Wrong.' };
 const passing: ReadinessInput = {
   head,
@@ -35,6 +36,12 @@ const FLIPS: Record<string, Partial<ReadinessInput>> = {
   'a red check that is not required': { checks: [green, { name: 'other', id: 3, result: 'FAILURE' }] },
   'a required check that passed on its second run': { checks: [green, { ...green, id: 1, result: 'FAILURE' }] },
   'a marker that is turned off': { holdMarker: '' },
+  'a verdict check that passed on its second run': {
+    checks: [green, verdictCheck, { ...verdictCheck, id: 4, result: 'FAILURE' }],
+  },
+  'a red check whose name only ends like the verdict check': {
+    checks: [green, { ...verdictCheck, name: 'My Review verdict', result: 'FAILURE' }],
+  },
 };
 
 for (const [state, change] of Object.entries(FLIPS)) {
@@ -48,6 +55,14 @@ const STAYS: Record<string, readonly [change: Partial<ReadinessInput>, reason: R
   'a verdict it does not know': [{ verdict: 'MAYBE' }, /verdict is MAYBE/],
   'no verdict at the head': [{ verdict: undefined }, /No completed review/],
   'a red check': [{ checks: [{ ...green, result: 'FAILURE' }] }, /"gradle check" did not pass: FAILURE/],
+  'a red verdict check that is not required': [
+    { checks: [green, { ...verdictCheck, result: 'FAILURE' }] },
+    /"review \/ Review verdict" did not pass: FAILURE/,
+  ],
+  'a red verdict check without a caller': [
+    { checks: [green, { ...verdictCheck, name: 'Review verdict', result: 'FAILURE' }] },
+    /"Review verdict" did not pass: FAILURE/,
+  ],
   'a cancelled check': [{ checks: [{ ...green, result: 'CANCELLED' }] }, /did not pass: CANCELLED/],
   'a check that failed on its second run': [
     { checks: [{ ...green, id: 3, result: 'FAILURE' }, green] },
@@ -80,12 +95,13 @@ for (const [state, [change, reason]] of Object.entries(STAYS)) {
   });
 }
 
-test('it waits only for a required check that has not finished', () => {
+test('it waits only for a required check or a verdict check that has not finished', () => {
   const unfinished = [
     [],
     [{ ...green, result: 'IN_PROGRESS' }],
     [green, { ...green, id: 3, result: 'QUEUED' }],
     [green, { ...green, id: 0, result: 'PENDING' }],
+    [green, { ...verdictCheck, result: 'IN_PROGRESS' }],
   ];
   for (const checks of unfinished) {
     assert.equal(judgeReadiness({ ...passing, checks }).action, 'wait');
@@ -103,7 +119,7 @@ const GH = `case "$*" in
   'api repos/o/r/pulls/7 '*) jq -r "\${@: -1}" pull ;;
   'api repos/o/r/issues/7/comments'*) jq -r "\${@: -1}" comments ;;
   'api repos/o/r/rules/branches/release%2F1?'*) jq -r "\${@: -1}" rules ;;
-  'pr ready 7 --repo o/r') echo "$*" >> log ;;
+  'pr ready 7 --repo o/r' | 'pr ready 7 --repo o/r --undo') echo "$*" >> log ;;
   *) exit 1 ;;
 esac
 `;
@@ -116,8 +132,9 @@ function checksOf(...nodes: readonly object[]): object {
   return { data: { repository: { object: { statusCheckRollup: { contexts: { nodes } } } } } };
 }
 
-function commentsOf(text: string, reviewed = head): readonly object[] {
-  const body = `<!-- claude-review -->\n${recordLine(reviewed, earlier, [], false)}\n${text}`;
+function commentsOf(text: string, reviewed = head, reviews = 1): readonly object[] {
+  const record = `${recordLine(reviewed, earlier, [], false)}\n${historyLine(reviews, false, '')}`;
+  const body = `<!-- claude-review -->\n${record}\n${text}`;
   return [{ id: 1, user: { login: 'github-actions[bot]' }, body }];
 }
 
@@ -226,4 +243,46 @@ test('a wait-minutes that is no number in range fails the job', (context) => {
     assert.deepEqual([status, log], [1, '']);
     assert.match(output, /wait-minutes must be/);
   }
+});
+
+const UNDONE = 'pr ready 7 --repo o/r --undo\n';
+const published = { ...pullAt(head), draft: false };
+
+const DRAFTED: Record<string, readonly object[]> = {
+  'a BLOCK at the head': commentsOf(verdictLine('BLOCK'), head, 2),
+  'a BLOCK at an older head': commentsOf(verdictLine('BLOCK', earlier), earlier, 2),
+  'a CLEAN at an older head': commentsOf(verdictLine('CLEAN', earlier), earlier, 3),
+  'a review that did not finish': commentsOf('**Review incomplete** at `bbbbbbb`: it failed', earlier, 2),
+};
+
+for (const [state, comments] of Object.entries(DRAFTED)) {
+  test(`${state} returns the pull request to draft once the review limit is reached`, (context) => {
+    const { status, output, log } = runReady(context, { pull: published, comments });
+    assert.deepEqual([status, log], [0, UNDONE], output);
+    assert.match(output, /^::warning title=Returned to draft::/m);
+  });
+}
+
+const blocked = commentsOf(verdictLine('BLOCK'), head, 2);
+
+const KEPT: Record<string, Record<string, unknown>> = {
+  'a passing verdict at the head': { comments: commentsOf(verdictLine('CLEAN'), head, 2) },
+  'a BLOCK below the limit': { comments: commentsOf(verdictLine('BLOCK'), head, 1) },
+  'a review that is running': { comments: commentsOf('**Review running** at `bbbbbbb`', earlier, 2) },
+  'no review': { comments: [] },
+  'a newer head': { comments: blocked, pull: { ...published, head: { sha: earlier } } },
+  'a closed pull request': { comments: blocked, pull: { ...published, state: 'closed' } },
+};
+
+for (const [state, files] of Object.entries(KEPT)) {
+  test(`${state} leaves a pull request that is no draft as it is`, (context) => {
+    const { status, output, log } = runReady(context, { pull: published, ...files });
+    assert.deepEqual([status, output, log], [0, 'It is not a draft, and nothing returns it to one.\n', '']);
+  });
+}
+
+test('a draft at the review limit stays one', (context) => {
+  const { status, output, log } = runReady(context, { comments: blocked });
+  assert.deepEqual([status, log], [0, ''], output);
+  assert.match(output, /verdict is BLOCK/);
 });

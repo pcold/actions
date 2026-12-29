@@ -3,7 +3,7 @@ import { execFileSync, spawnSync } from 'node:child_process';
 import { historyOf } from './review.ts';
 import type { CompletedReview } from './review.ts';
 
-const REVIEW_CAP = 2;
+export const REVIEW_CAP = 2;
 
 export interface TurnInput {
   readonly forced: boolean;
