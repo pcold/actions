@@ -29,14 +29,16 @@ async function runMain(
   inputs: object,
   environment: object = {},
   added = 'src/a.ts',
-  earlier = '',
+  files: Record<string, string> = {},
 ): Promise<Run> {
   const { directory, git, commit } = repository(context);
   const fork = commit({ 'contract.md': 'The contract.' });
   const BASE_SHA = git('commit-tree', `${fork}^{tree}`, '-p', fork, '-m', 'Later');
   const HEAD_SHA = commit({ [added]: 'x\n' });
   writeFileSync(join(directory, 'sent'), '');
-  writeFileSync(join(directory, 'earlier'), earlier);
+  for (const [name, content] of Object.entries({ earlier: '', ...files })) {
+    writeFileSync(join(directory, name), content, { mode: 0o755 });
+  }
   writeFileSync(
     join(directory, 'gh'),
     `#!/usr/bin/env bash\ncase "$*" in *--jq*) cat "${directory}/earlier" ;; *) jq -c . >> "${directory}/sent" ;; esac\n`,
@@ -208,12 +210,23 @@ for (const [name, history, reviews] of [
     const { environment } = await fakeApi(context, block, delta);
     const record = recordLine('a'.repeat(40), 'f'.repeat(40), [], true);
     const earlier = JSON.stringify({ id: 3, body: `<!-- claude-review -->\n${record}${history}\nOld.` });
-    const { status, output, recordOf, historyOf, sent } = await runMain(context, {}, environment, 'src/a.ts', earlier);
+    const { status, output, recordOf, historyOf, sent } = await runMain(context, {}, environment, 'src/a.ts', { earlier });
     assert.equal(status, 0, output);
     assert.ok(sent[0]?.includes(`${record}${history}\n**Review running**`), sent[0] ?? '');
     assert.ok(sent.at(-1)?.includes(`${recordOf([], true)}\n${historyOf(reviews, false)}\n`), sent.at(-1) ?? '');
   });
 }
+
+test('a git that cannot make the patch ID costs the review a warning, not its verdict', async (context) => {
+  const block = { type: 'tool_use', id: 't', name: 'StructuredOutput', input: {} };
+  const delta = { type: 'input_json_delta', partial_json: '{"findings":[],"notes":"None."}' };
+  const { environment } = await fakeApi(context, block, delta);
+  const git = '#!/usr/bin/env bash\n[ "$1" != patch-id ] || exit 129\nexport PATH="${PATH#*:}"\nexec git "$@"\n';
+  const { status, output, recordOf, sent } = await runMain(context, {}, environment, 'src/a.ts', { git });
+  assert.equal(status, 0, output);
+  assert.match(output, /::warning title=No patch ID recorded::/);
+  assert.ok(sent.at(-1)?.includes(`${recordOf([], false)}\n${historyLine(1, false, '')}\nNone.`), sent.at(-1) ?? '');
+});
 
 test('nits-block true makes a NIT-only review BLOCK and record that it blocks', async (context) => {
   const { status, output, head, recordOf, sent } = await reviewOutcome(context, [nit(3, 'clarity')], {

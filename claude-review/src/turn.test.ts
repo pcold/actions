@@ -15,64 +15,61 @@ const head = 'b'.repeat(40);
 const earlier = 'a'.repeat(40);
 
 function reviewed(reviews: number, defect: boolean): CompletedReview {
-  return { head: earlier, forkPoint: earlier, standingPaths: [], blocking: defect, history: { reviews, defect, patch: '' } };
+  const history = { reviews, defect, patch: '' };
+  return { head: earlier, forkPoint: earlier, standingPaths: [], blocking: defect, history };
 }
 
-function decide(input: Partial<TurnInput>): Turn {
+function decide(input: Partial<TurnInput>): Turn['decision'] {
   return decideTurn({
-    action: 'synchronize',
-    checkedOut: head,
-    readCurrentHead: () => head,
+    forced: false,
+    reopened: false,
+    head,
     readLastReview: () => undefined,
     changedSince: () => true,
     ...input,
-  });
+  }).decision;
 }
 
 test('the first push is reviewed, and so is any head while no review has completed', () => {
-  for (const action of ['opened', 'reopened', 'synchronize']) {
-    assert.equal(decide({ action }).review, true, action);
-  }
+  assert.equal(decide({}), 'review');
+  assert.equal(decide({ reopened: true }), 'review');
 });
 
 test('a fix push after a DEFECT is reviewed', () => {
-  assert.equal(decide({ readLastReview: () => reviewed(1, true) }).review, true);
+  assert.equal(decide({ readLastReview: () => reviewed(1, true) }), 'review');
 });
 
-test('a push after a review without a DEFECT is not', () => {
-  const { review, reason } = decide({ readLastReview: () => reviewed(1, false) });
-  assert.equal(review, false);
-  assert.match(reason, /no DEFECT/);
+test('a push after a CLEAN review is not', () => {
+  assert.equal(decide({ readLastReview: () => reviewed(1, false) }), 'skip');
 });
 
 test('a push after a DEFECT that leaves the diff as it was is not', () => {
-  assert.equal(decide({ readLastReview: () => reviewed(1, true), changedSince: () => false }).review, false);
+  assert.equal(decide({ readLastReview: () => reviewed(1, true), changedSince: () => false }), 'skip');
 });
 
-test('a third review never starts, whatever the event but the label', () => {
-  for (const action of ['opened', 'reopened', 'synchronize']) {
-    assert.equal(decide({ action, readLastReview: () => reviewed(2, true) }).review, false, action);
-    assert.equal(decide({ action, readLastReview: () => reviewed(3, true) }).review, false, action);
+test('a third review never starts', () => {
+  for (const reviews of [2, 3]) {
+    assert.equal(decide({ readLastReview: () => reviewed(reviews, true) }), 'skip');
+    assert.equal(decide({ reopened: true, readLastReview: () => reviewed(reviews, true) }), 'hold');
   }
 });
 
 test('the label forces a review, and nothing else is read', () => {
   const unread = (): never => assert.fail('something was read');
-  const forced = decide({ action: 'labeled', readCurrentHead: unread, readLastReview: unread, changedSince: unread });
-  assert.equal(forced.review, true);
+  assert.equal(decide({ forced: true, readLastReview: unread, changedSince: unread }), 'review');
+});
+
+test('a pull request reopened at a head without a review is held, and one reopened at a reviewed head is not', () => {
+  const readLastReview = () => reviewed(1, false);
+  assert.equal(decide({ reopened: true, readLastReview }), 'hold');
+  assert.equal(decide({ reopened: true, head: earlier, readLastReview }), 'skip');
 });
 
 test('a record from before histories counts as one review, whose blocking findings stand for a DEFECT', () => {
   for (const blocking of [true, false]) {
     const { history: _history, ...last } = reviewed(1, blocking);
-    assert.equal(decide({ readLastReview: () => last }).review, blocking);
+    assert.equal(decide({ readLastReview: () => last }), blocking ? 'review' : 'skip');
   }
-});
-
-test('a push that a newer one overtook leaves the review to it, but an opened pull request does not', () => {
-  const readCurrentHead = () => earlier;
-  assert.equal(decide({ readCurrentHead }).review, false);
-  assert.equal(decide({ action: 'opened', readCurrentHead }).review, true);
 });
 
 const LINES = Array.from({ length: 30 }, (_, index) => `line ${index}`);
@@ -109,8 +106,8 @@ function advanceBase({ git, commit }: Pull, content: string): void {
   git('switch', '--quiet', 'topic');
 }
 
-function conflict(pull: Pull): void {
-  advanceBase(pull, text({ 15: 'theirs' }));
+function conflict(pull: Pull, clean: Record<number, string> = {}): void {
+  advanceBase(pull, text({ 15: 'theirs', ...clean }));
   assert.throws(() => pull.mergeBase());
 }
 
@@ -148,6 +145,19 @@ test('a merge that settles its conflict with either side does not change the dif
     pull.git('checkout', side, 'a.txt');
     pull.git('commit', '--quiet', '--all', '--no-edit');
     assert.equal(pull.changed(), false, side);
+  }
+});
+
+test('a merge that settles the conflicting lines with one side keeps the clean changes of the other', (context) => {
+  const pull = pullRequest(context);
+  for (const [clean, changed] of [['theirs', false], ['line 25', true]] as const) {
+    pull.git('switch', '--quiet', '--detach', pull.last.head);
+    pull.git('branch', '--force', 'topic');
+    pull.git('branch', '--force', 'main', pull.last.forkPoint);
+    conflict(pull, { 25: 'theirs' });
+    writeFileSync(join(pull.directory, 'a.txt'), text({ 15: 'ours', 25: clean }));
+    pull.git('commit', '--quiet', '--all', '--no-edit');
+    assert.equal(pull.changed(), changed, clean);
   }
 });
 
@@ -196,13 +206,12 @@ test('a push that drops the reviewed commit, or a changed binary file, changes t
 });
 
 const GH = `case "$2" in
-  repos/o/r/pulls/7) jq -r "\${@: -1}" pull.json ;;
   repos/o/r/issues/7/comments*) jq -r "\${@: -1}" comments.json ;;
   *) exit 1 ;;
 esac
 `;
 
-function runDecide(context: TestContext, { directory, git, last }: Pull, reviews: number, EVENT_ACTION = 'synchronize') {
+function runDecide(context: TestContext, { directory, git, last }: Pull, reviews: number, environment: object = {}) {
   const outputs = mkdtempSync(join(tmpdir(), 'decide-output-'));
   context.after(() => rmSync(outputs, { recursive: true, force: true }));
   const HEAD_SHA = git('rev-parse', 'HEAD');
@@ -212,11 +221,15 @@ function runDecide(context: TestContext, { directory, git, last }: Pull, reviews
   writeFileSync(GITHUB_OUTPUT, '');
   const { status, output } = runWithoutPackages(context, 'decide.ts', {
     gh: GH,
-    files: {
-      'pull.json': { base: { sha: last.forkPoint }, head: { sha: HEAD_SHA } },
-      'comments.json': [{ id: 1, user: { login: 'github-actions[bot]' }, body }],
+    files: { 'comments.json': [{ id: 1, user: { login: 'github-actions[bot]' }, body }] },
+    environment: {
+      HEAD_SHA,
+      BASE: 'main',
+      EVENT_ACTION: 'synchronize',
+      FORCED: 'false',
+      GITHUB_OUTPUT,
+      ...environment,
     },
-    environment: { HEAD_SHA, BASE: 'main', EVENT_ACTION, GITHUB_OUTPUT },
     cwd: directory,
   });
   return { status, output, decision: readFileSync(GITHUB_OUTPUT, 'utf8') };
@@ -224,13 +237,14 @@ function runDecide(context: TestContext, { directory, git, last }: Pull, reviews
 
 test("the entry decides from the pull request's own record, and says why", (context) => {
   const pull = pullRequest(context);
-  assert.equal(runDecide(context, pull, 1).decision, 'review=false\n');
-  assert.equal(runDecide(context, pull, 2, 'labeled').decision, 'review=true\n');
+  assert.equal(runDecide(context, pull, 1).decision, 'decision=skip\n');
+  assert.equal(runDecide(context, pull, 2, { FORCED: 'true' }).decision, 'decision=review\n');
   pull.commit({ 'a.txt': text({ 15: 'fixed' }) });
   const fixed = runDecide(context, pull, 1);
-  assert.deepEqual([fixed.status, fixed.decision], [0, 'review=true\n'], fixed.output);
-  assert.match(fixed.output, /^Review: .* found a DEFECT/);
+  assert.deepEqual([fixed.status, fixed.decision], [0, 'decision=review\n'], fixed.output);
+  assert.match(fixed.output, /^Decision: review, because .* found a DEFECT/);
   const third = runDecide(context, pull, 2);
-  assert.deepEqual([third.status, third.decision], [0, 'review=false\n'], third.output);
-  assert.match(third.output, /^No review: 2 reviews are done/);
+  assert.deepEqual([third.status, third.decision], [0, 'decision=skip\n'], third.output);
+  assert.match(third.output, /^Decision: skip, because 2 reviews are done/);
+  assert.equal(runDecide(context, pull, 2, { EVENT_ACTION: 'reopened' }).decision, 'decision=hold\n');
 });

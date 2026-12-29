@@ -45,8 +45,7 @@ test('the job may write to the pull request and mint an identity token, and noth
 
 test('the decision may only read, installs nothing, and runs from its own commit beside the pull request', () => {
   assert.deepEqual(decide.permissions, { contents: 'read', 'pull-requests': 'read' });
-  assert.equal(decide.concurrency, undefined);
-  assert.deepEqual(decide.outputs, { review: '${{ steps.decide.outputs.review }}' });
+  assert.deepEqual(decide.outputs, { decision: '${{ steps.decide.outputs.decision }}' });
   const pull = { ref: PULL_REQUEST.HEAD_SHA, 'fetch-depth': 0, path: 'pull-request', 'persist-credentials': false };
   assert.deepEqual(stepsOf(decide), {
     checkouts: [pull, OWN_CHECKOUT],
@@ -59,6 +58,7 @@ test('the decision may only read, installs nothing, and runs from its own commit
           ...PULL_REQUEST,
           BASE: 'origin/${{ github.event.pull_request.base.ref }}',
           EVENT_ACTION: '${{ github.event.action }}',
+          FORCED: "${{ contains(github.event.pull_request.labels.*.name, 're-review') }}",
         },
         run: 'node "$GITHUB_WORKSPACE/.claude-review-action/claude-review/src/decide.ts"',
       },
@@ -156,7 +156,7 @@ interface Trigger {
 
 interface Decided {
   readonly result: string;
-  readonly review?: string;
+  readonly decision?: string;
   readonly cancelled?: boolean;
 }
 
@@ -164,11 +164,11 @@ interface Decided {
 function evaluate(
   expression: string,
   { action, author = 'someone', label, from = 'o/r' }: Trigger,
-  { result, review: output = '', cancelled = false }: Decided = { result: 'success' },
+  { result, decision = '', cancelled = false }: Decided = { result: 'success' },
 ): unknown {
   const pull = { number: 7, user: { login: author }, head: { repo: { full_name: from } } };
   const event = { action, pull_request: pull, label: label && { name: label } };
-  const needs = { decide: { result, outputs: { review: output } } };
+  const needs = { decide: { result, outputs: { decision } } };
   const github = { event, repository: 'o/r', run_id: 42 };
   return new Function('github', 'needs', 'cancelled', `return ${expression}`)(github, needs, () => cancelled);
 }
@@ -187,24 +187,35 @@ const TRIGGERS: readonly (Trigger & { readonly decided: boolean })[] = [
   { action: 'reopened', author: 'dependabot[bot]', decided: false },
 ];
 
-test('opening, reopening, a push or the label asks for a decision', () => {
+function groupOf(job: any, trigger: Trigger, decided?: Decided): string {
+  return job.concurrency.group.replaceAll(/\$\{\{(.*?)\}\}/gs, (_: string, expression: string) =>
+    String(evaluate(expression.trim(), trigger, decided)),
+  );
+}
+
+test('opening, reopening, a push or the label asks for a decision, and decisions wait for each other', () => {
+  assert.equal(decide.concurrency['cancel-in-progress'], false);
   for (const { decided, ...trigger } of TRIGGERS) {
-    assert.equal(evaluate(decide.if, trigger), decided, JSON.stringify(trigger));
+    const name = JSON.stringify(trigger);
+    assert.equal(evaluate(decide.if, trigger), decided, name);
+    assert.equal(groupOf(decide, trigger), `claude-review-decision-7-${decided ? 'decide' : 42}`, name);
   }
 });
 
-test('only a decision to review cancels a review, and a failed decision fails the check', () => {
+test('only a decision to review cancels a review, and a failed or held one fails the check', () => {
   assert.deepEqual([review.needs, review.concurrency['cancel-in-progress']], ['decide', true]);
   const [first] = steps;
-  assert.equal(first.run, 'exit 1');
+  assert.match(first.run, /\nexit 1\n$/);
   const condition = /^\$\{\{(.*)\}\}$/s.exec(review.if)?.[1]?.trim() ?? '';
   const push = { action: 'synchronize' };
   const cases: readonly (Decided & { readonly runs: boolean; readonly fails?: boolean })[] = [
-    { result: 'success', review: 'true', runs: true, fails: false },
-    { result: 'success', review: 'false', runs: false },
+    { result: 'success', decision: 'review', runs: true, fails: false },
+    { result: 'success', decision: 'skip', runs: false },
+    { result: 'success', decision: 'hold', runs: true, fails: true },
     { result: 'failure', runs: true, fails: true },
     { result: 'skipped', runs: false },
-    { result: 'success', review: 'true', cancelled: true, runs: false },
+    { result: 'cancelled', runs: false },
+    { result: 'success', decision: 'review', cancelled: true, runs: false },
   ];
   for (const { runs, fails, ...decided } of cases) {
     const name = JSON.stringify(decided);
@@ -212,10 +223,7 @@ test('only a decision to review cancels a review, and a failed decision fails th
     if (fails !== undefined) {
       assert.equal(evaluate(first.if, push, decided), fails, name);
     }
-    const group = review.concurrency.group.replaceAll(/\$\{\{(.*?)\}\}/gs, (_: string, expression: string) =>
-      String(evaluate(expression.trim(), push, decided)),
-    );
-    assert.equal(group, decided.review === 'true' ? 'claude-review-7-review' : 'claude-review-7-42', name);
+    assert.equal(groupOf(review, push, decided), `claude-review-7-${decided.decision === 'review' ? 'review' : 42}`, name);
   }
 });
 

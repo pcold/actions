@@ -6,46 +6,37 @@ import type { CompletedReview } from './review.ts';
 const REVIEW_CAP = 2;
 
 export interface TurnInput {
-  readonly action: string;
-  readonly checkedOut: string;
-  readonly readCurrentHead: () => string;
+  readonly forced: boolean;
+  readonly reopened: boolean;
+  readonly head: string;
   readonly readLastReview: () => CompletedReview | undefined;
   readonly changedSince: (last: CompletedReview) => boolean;
 }
 
 export interface Turn {
-  readonly review: boolean;
+  readonly decision: 'review' | 'skip' | 'hold';
   readonly reason: string;
 }
 
-export function decideTurn({
-  action,
-  checkedOut,
-  readCurrentHead,
-  readLastReview,
-  changedSince,
-}: TurnInput): Turn {
-  if (action === 'labeled') {
-    return { review: true, reason: 'the re-review label forces it' };
-  }
-  const currentHead = action === 'synchronize' ? readCurrentHead() : checkedOut;
-  if (currentHead !== checkedOut) {
-    return { review: false, reason: `the head is now ${currentHead}, whose own run decides` };
+export function decideTurn({ forced, reopened, head, readLastReview, changedSince }: TurnInput): Turn {
+  if (forced) {
+    return { decision: 'review', reason: 'the re-review label forces it' };
   }
   const last = readLastReview();
   if (!last) {
-    return { review: true, reason: 'no completed review is recorded' };
+    return { decision: 'review', reason: 'no completed review is recorded' };
   }
+  const decision = reopened && last.head !== head ? 'hold' : 'skip';
   const { reviews, defect } = historyOf(last);
   if (reviews >= REVIEW_CAP) {
-    return { review: false, reason: `${reviews} reviews are done, and the limit is ${REVIEW_CAP}` };
+    return { decision, reason: `${reviews} reviews are done, and the limit is ${REVIEW_CAP}` };
   }
   if (!defect) {
-    return { review: false, reason: `the review of ${last.head} found no DEFECT` };
+    return { decision, reason: `the review of ${last.head} found no DEFECT` };
   }
   return changedSince(last)
-    ? { review: true, reason: `the review of ${last.head} found a DEFECT, and the diff changed since` }
-    : { review: false, reason: `the diff is the one reviewed at ${last.head}, apart from merges of the base` };
+    ? { decision: 'review', reason: `the review of ${last.head} found a DEFECT, and the diff changed since` }
+    : { decision, reason: `the diff is the one reviewed at ${last.head}, apart from merges of the base` };
 }
 
 function git(cwd: string, ...args: readonly string[]): string {

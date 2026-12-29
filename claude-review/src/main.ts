@@ -5,6 +5,7 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import {
+  annotation,
   composeSummary,
   findingsBlock,
   historyOf,
@@ -63,6 +64,15 @@ async function review(): Promise<Outcome> {
   return result.structured_output as Outcome;
 }
 
+function patchOrNone(): string {
+  try {
+    return patchOf(base, head, process.cwd());
+  } catch (error) {
+    console.log(annotation('warning', 'No patch ID recorded', String(error)));
+    return '';
+  }
+}
+
 const pull = required(environment, 'PR_NUMBER');
 const earlier = lastCompletedReview(pull);
 // Clears the last verdict: a PR watcher wakes only when the verdict changes, and this run may be cancelled.
@@ -87,7 +97,7 @@ try {
     history: {
       reviews: (earlier ? historyOf(earlier).reviews : 0) + 1,
       defect: findings.some(({ severity }) => severity === 'DEFECT'),
-      patch: patchOf(base, head, process.cwd()),
+      patch: patchOrNone(),
     },
   };
 } catch (error) {

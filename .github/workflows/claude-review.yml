@@ -49,11 +49,19 @@ jobs:
       (github.event.action == 'opened' || github.event.action == 'reopened' ||
       github.event.action == 'synchronize')) ||
       (github.event.action == 'labeled' && github.event.label.name == 're-review')
+    concurrency:
+      group: >-
+        claude-review-decision-${{ github.event.pull_request.number }}-${{
+        ((github.event.pull_request.user.login != 'dependabot[bot]' &&
+        (github.event.action == 'opened' || github.event.action == 'reopened' ||
+        github.event.action == 'synchronize')) ||
+        (github.event.action == 'labeled' && github.event.label.name == 're-review')) && 'decide' || github.run_id }}
+      cancel-in-progress: false
     permissions:
       contents: read
       pull-requests: read
     outputs:
-      review: ${{ steps.decide.outputs.review }}
+      decision: ${{ steps.decide.outputs.decision }}
     steps:
       - name: Check out the pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -82,28 +90,33 @@ jobs:
           BASE: origin/${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           EVENT_ACTION: ${{ github.event.action }}
+          FORCED: ${{ contains(github.event.pull_request.labels.*.name, 're-review') }}
         run: node "$GITHUB_WORKSPACE/.claude-review-action/claude-review/src/decide.ts"
 
   review:
     name: Claude review
     needs: decide
-    if: ${{ !cancelled() && needs.decide.result != 'skipped' && needs.decide.outputs.review != 'false' }}
+    if: >-
+      ${{ !cancelled() && needs.decide.result != 'skipped' && needs.decide.result != 'cancelled' &&
+      needs.decide.outputs.decision != 'skip' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     concurrency:
       # A skipped job may still enter its group, so an event that starts no review gets one of its own.
       group: >-
         claude-review-${{ github.event.pull_request.number }}-${{
-        needs.decide.outputs.review == 'true' && 'review' || github.run_id }}
+        needs.decide.outputs.decision == 'review' && 'review' || github.run_id }}
       cancel-in-progress: true
     permissions:
       contents: read
       pull-requests: write
       id-token: write # For review-auth api only.
     steps:
-      - name: Fail without a decision
-        if: needs.decide.outputs.review != 'true'
-        run: exit 1
+      - name: Fail without a decision to review
+        if: needs.decide.outputs.decision != 'review'
+        run: |
+          echo '::error::No review started for this head. The Decide job says why. Add the re-review label to start one.'
+          exit 1
       - name: Check out the pull request
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
