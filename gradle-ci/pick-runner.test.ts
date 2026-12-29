@@ -347,7 +347,7 @@ test('a stockout that clears inside the window starts the instance', (context) =
 });
 
 test('a stockout that outlasts the window goes hosted and names the stockout', (context) => {
-  const result = runPick(context, { ...stockedOut, refusals: 1000, env: { SPOT_WAIT_SECONDS: '1' } });
+  const result = runPick(context, { ...stockedOut, refusals: 1000, env: { SPOT_WAIT_SECONDS: '2', SPOT_SLEEP: '0' } });
   assert.equal(result.status, 0, result.log);
   assert.equal(result.label, 'ubuntu-latest');
   assert.ok(countStarts(result.gcloud) > 1, result.gcloud);
@@ -365,6 +365,13 @@ test('the stockout wait leaves time for the runner to come online', (context) =>
   });
   assert.equal(result.label, 'ubuntu-latest', result.log);
   assert.equal(countStarts(result.gcloud), 1);
+});
+
+test('no retry starts after the stockout window', (context) => {
+  const result = runPick(context, { ...stockedOut, refusals: 1000, env: { SPOT_WAIT_SECONDS: '20' } });
+  assert.equal(result.label, 'ubuntu-latest', result.log);
+  assert.equal(countStarts(result.gcloud), 1);
+  assert.equal(result.sleeps, '');
 });
 
 test('a start that fails for another reason is not retried', (context) => {
@@ -397,7 +404,7 @@ test('a host whose runner stays offline does not end the stockout wait of the ne
     refusals: 1000,
     startOnline: false,
     others: { 'runner-b': 'RUNNING' },
-    env: { RUNNER_INSTANCES: 'runner-b\nrunner-a', SPOT_WAIT_SECONDS: '1' },
+    env: { RUNNER_INSTANCES: 'runner-b\nrunner-a', SPOT_WAIT_SECONDS: '2', SPOT_SLEEP: '0' },
   });
   assert.equal(result.label, 'ubuntu-latest', result.log);
   assert.ok(countStarts(result.gcloud) > 1, result.gcloud);
@@ -516,7 +523,7 @@ function runKeep(
     describe,
     online = true,
     env = {},
-  }: { instances?: string; describe: string; online?: boolean; env?: Readonly<Record<string, string>> },
+  }: { instances?: string; describe: string; online?: boolean | string; env?: Readonly<Record<string, string>> },
 ) {
   const directory = temporaryDirectory(context);
   const bin = join(directory, 'bin');
@@ -625,11 +632,16 @@ test('keepalive continues after a describe failure', (context) => {
   assert.match(result.gcloud, /instances start runner-a/);
 });
 
-function stockoutKeep(context: TestContext, refusals: number, env: Readonly<Record<string, string>> = {}) {
+function stockoutKeep(
+  context: TestContext,
+  refusals: number,
+  { env = {}, online = true }: { env?: Readonly<Record<string, string>>; online?: boolean | string } = {},
+) {
   const directory = temporaryDirectory(context);
   return runKeep(context, {
     instances: 'runner-b\nrunner-a',
     env,
+    online,
     describe: `
       printf '%s\\n' "$*" >> gcloud.log
       if [[ $* == *'--format=json'* ]]; then
@@ -652,8 +664,17 @@ test('keepalive starts the other hosts before it retries a stockout', (context) 
   assert.match(result.log, /::error::Runner runner-b did not come online/);
 });
 
+test('keepalive counts a runner that was online only while it retried a stockout', (context) => {
+  const result = stockoutKeep(context, 2, {
+    online: '"$(if [[ $(wc -l < sleep.log) -eq 1 ]]; then echo true; else echo false; fi)"',
+  });
+  assert.equal(countStarts(result.gcloud, 'runner-b'), 3, result.log);
+  assert.doesNotMatch(result.log, /Runner runner-a did not come online/);
+  assert.match(result.log, /Runner runner-b did not come online/);
+});
+
 test('keepalive names a lasting stockout and still checks the other hosts', (context) => {
-  const result = stockoutKeep(context, 1000, { SPOT_WAIT_SECONDS: '0' });
+  const result = stockoutKeep(context, 1000, { env: { SPOT_WAIT_SECONDS: '0' } });
   assert.equal(result.status, 1, result.log);
   assert.equal(countStarts(result.gcloud, 'runner-b'), 1);
   assert.equal(countStarts(result.gcloud), 1);

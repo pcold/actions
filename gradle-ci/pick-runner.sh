@@ -132,7 +132,7 @@ start_or_route() {
       stockouts+=" ${start_failure}"
       return 0
     fi
-    if ((SECONDS >= STOCKOUT_DEADLINE)); then
+    if ((SECONDS + ${SPOT_SLEEP:-20} >= STOCKOUT_DEADLINE)); then
       stockouts+=" ${start_failure}"
       return 1
     fi

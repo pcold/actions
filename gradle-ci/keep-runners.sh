@@ -45,10 +45,17 @@ while true; do
     esac
   done <<< "$pending"
   pending=$stocked_out
-  if [[ -z $pending ]] || ((SECONDS >= last_retry)); then
+  if [[ -z $pending ]] || ((SECONDS + ${SPOT_SLEEP:-20} >= last_retry)); then
     break
   fi
   sleep "${SPOT_SLEEP:-20}"
+  not_seen=''
+  while read -r instance; do
+    if [[ -n $instance ]] && ! online_named "$instance"; then
+      not_seen+="${instance}"$'\n'
+    fi
+  done <<< "$up"
+  up=$not_seen
 done
 
 while read -r instance; do
