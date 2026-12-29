@@ -269,31 +269,48 @@ const VERDICT = /^\*\*Verdict: ([A-Z ]+)\*\* at `([0-9a-f]{7})`\r?$/gm;
 export interface LatestReview {
   readonly last: CompletedReview | undefined;
   readonly verdict: string | undefined;
+  readonly carried?: Carried;
 }
+
+export interface Carried {
+  readonly from: string;
+  readonly to: string;
+}
+
+const CARRIED = /^### [A-Z ]+ \(carried from ([0-9a-f]{40}) across merge-only ([0-9a-f]{40})\)\r?\n/;
 
 export function latestReview(pull: string): LatestReview {
   const summary = findSummary(pull);
   const last = recordIn(summary);
+  const [, from, to] = CARRIED.exec((summary?.body ?? '').replace(RECORD, '')) ?? [];
   const [, verdict, at] = [...(summary?.body ?? '').matchAll(VERDICT)].at(-1) ?? [];
-  return { last, verdict: at === last?.head.slice(0, 7) ? verdict : undefined };
+  return {
+    last,
+    verdict: at === last?.head.slice(0, 7) ? verdict : undefined,
+    ...(from && to && { carried: { from, to } }),
+  };
 }
 
-export function verdictAt({ last, verdict }: LatestReview, head: string): string | undefined {
-  return last?.head === head ? verdict : undefined;
+export function verdictAt({ last, verdict, carried }: LatestReview, head: string): string | undefined {
+  return last?.head === head || carried?.to === head ? verdict : undefined;
 }
 
-const STALE = /^### STALE .*\r?\n<details><summary>.*<\/summary>\r?\n\r?\n([\s\S]*)\r?\n\r?\n<\/details>\s*$/;
+const COLLAPSED =
+  /^### (?:STALE |[A-Z ]+ \(carried ).*\r?\n<details><summary>.*<\/summary>\r?\n\r?\n([\s\S]*)\r?\n\r?\n<\/details>\s*$/;
 
-export function refreshSummary(pull: string, head: string): void {
+export function refreshSummary(pull: string, head: string, carried?: Carried): void {
   const summary = findSummary(pull);
   const [record] = RECORD.exec(summary?.body ?? '') ?? [];
   if (!summary || !record) {
     return;
   }
   const text = summary.body.slice(record.length);
-  const review = STALE.exec(text)?.[1] ?? text;
-  const [, , at] = [...review.matchAll(VERDICT)].at(-1) ?? [];
-  const heading = `### STALE (reviewed ${at}, head is ${head.slice(0, 7)})`;
+  const review = COLLAPSED.exec(text)?.[1] ?? text;
+  const [, verdict, at] = [...review.matchAll(VERDICT)].at(-1) ?? [];
+  const heading =
+    carried?.to === head
+      ? `### ${verdict} (carried from ${carried.from} across merge-only ${head})`
+      : `### STALE (reviewed ${at}, head is ${head.slice(0, 7)})`;
   const collapsed = `<details><summary>The review of ${at}</summary>\n\n${review}\n\n</details>`;
   const fresh = !at || head.startsWith(at) ? review : `${heading}\n${collapsed}`;
   if (fresh !== text) {
@@ -309,9 +326,17 @@ export function upsertSummary(pull: string, summary: string, completed?: Complet
   gh(path, ['--method', method], { body: [SUMMARY_MARKER, ...record, summary].join('\n') });
 }
 
+export interface PullTips {
+  readonly base: string;
+  readonly baseRef: string;
+  readonly head: string;
+  readonly requested: boolean;
+}
+
 /** The pull request's base and head now: a retarget or a push leaves the event's behind. */
-export function pullTips(pull: string): { readonly base: string; readonly head: string; readonly requested: boolean } {
-  const tips = '{base: .base.sha, head: .head.sha, requested: any(.labels[]?; .name == "re-review")} | tojson';
+export function pullTips(pull: string): PullTips {
+  const requested = 'any(.labels[]?; .name == "re-review")';
+  const tips = `{base: .base.sha, baseRef: .base.ref, head: .head.sha, requested: ${requested}} | tojson`;
   return JSON.parse(gh(`pulls/${pull}`, ['--jq', tips]));
 }
 

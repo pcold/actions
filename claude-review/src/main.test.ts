@@ -9,7 +9,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 
 import { defaultInputs, historyLine, recordLine, repository } from './fixtures.ts';
-import { patchOf } from './turn.ts';
+import { patchOf } from './mergeOnly.ts';
 
 interface Run {
   readonly status: number | null;

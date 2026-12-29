@@ -153,11 +153,20 @@ test('the verdict is judged after every review, even a skipped or cancelled one,
   assert.deepEqual([verdict.needs, verdict.if, verdict.concurrency], ['review', 'always()', undefined]);
   assert.equal(verdict['continue-on-error'], undefined);
   assert.deepEqual(verdict.permissions, { contents: 'read', 'pull-requests': 'write' });
+  const pull = { ref: PULL_REQUEST.HEAD_SHA, 'fetch-depth': 0, path: 'pull-request', 'persist-credentials': false };
   assert.deepEqual(stepsOf(verdict), {
-    checkouts: [OWN_CHECKOUT],
+    checkouts: [pull, OWN_CHECKOUT],
     node: [{ 'node-version': '24', 'package-manager-cache': false }],
-    rest: [{ env: PULL_REQUEST, run: 'node .claude-review-action/claude-review/src/judge.ts' }],
+    rest: [
+      {
+        env: { ...PULL_REQUEST, CHECKOUT: 'pull-request' },
+        run: 'node .claude-review-action/claude-review/src/judge.ts',
+      },
+    ],
   });
+  const [checkout] = verdict.steps;
+  assert.deepEqual([checkout['continue-on-error'], checkout['timeout-minutes']], [true, 5]);
+  assert.ok(checkout['timeout-minutes'] < verdict['timeout-minutes']);
 });
 
 const reviewStatus = readYaml('../../.github/workflows/review-status.yml');

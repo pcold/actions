@@ -61,7 +61,7 @@ function runJudge(
       pull: { base: { sha: earlier }, head: { sha: currentHead }, labels: [] },
       ...files,
     },
-    environment: { HEAD_SHA: head },
+    environment: { HEAD_SHA: head, CHECKOUT: 'pull-request' },
   });
 }
 
