@@ -8,7 +8,8 @@ import { text } from 'node:stream/consumers';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 
-import { defaultInputs, recordLine, repository } from './fixtures.ts';
+import { defaultInputs, historyLine, recordLine, repository } from './fixtures.ts';
+import { patchOf } from './turn.ts';
 
 interface Run {
   readonly status: number | null;
@@ -16,6 +17,7 @@ interface Run {
   /** The head's short SHA. */
   readonly head: string;
   readonly recordOf: (standingPaths: readonly string[], blocking?: boolean) => string;
+  readonly historyOf: (reviews: number, defect: boolean) => string;
   /** Each comment body the run sent to a `gh` that finds no earlier summary and accepts every write. */
   readonly sent: readonly string[];
   readonly messages: unknown;
@@ -27,15 +29,17 @@ async function runMain(
   inputs: object,
   environment: object = {},
   added = 'src/a.ts',
+  earlier = '',
 ): Promise<Run> {
   const { directory, git, commit } = repository(context);
   const fork = commit({ 'contract.md': 'The contract.' });
   const BASE_SHA = git('commit-tree', `${fork}^{tree}`, '-p', fork, '-m', 'Later');
   const HEAD_SHA = commit({ [added]: 'x\n' });
   writeFileSync(join(directory, 'sent'), '');
+  writeFileSync(join(directory, 'earlier'), earlier);
   writeFileSync(
     join(directory, 'gh'),
-    `#!/usr/bin/env bash\ncase "$*" in *--jq*) ;; *) jq -c . >> "${directory}/sent" ;; esac\n`,
+    `#!/usr/bin/env bash\ncase "$*" in *--jq*) cat "${directory}/earlier" ;; *) jq -c . >> "${directory}/sent" ;; esac\n`,
   );
   chmodSync(join(directory, 'gh'), 0o755);
   const INPUTS = JSON.stringify({
@@ -73,6 +77,7 @@ async function runMain(
     output: chunks.join(''),
     head: HEAD_SHA.slice(0, 7),
     recordOf: (standingPaths, blocking) => recordLine(HEAD_SHA, fork, standingPaths, blocking),
+    historyOf: (reviews, defect) => historyLine(reviews, defect, patchOf(BASE_SHA, HEAD_SHA, directory)),
     sent,
     messages: existsSync(join(directory, 'claude-review-messages.json'))
       ? JSON.parse(readFileSync(join(directory, 'claude-review-messages.json'), 'utf8'))
@@ -133,14 +138,14 @@ test('a finished review replaces its running notice with the verdict its finding
   const block = { type: 'tool_use', id: 't', name: 'StructuredOutput', input: {} };
   const delta = { type: 'input_json_delta', partial_json: JSON.stringify(outcome) };
   const { environment } = await fakeApi(context, block, delta);
-  const { status, output, head, recordOf, sent } = await runMain(context, {}, environment);
+  const { status, output, head, recordOf, historyOf, sent } = await runMain(context, {}, environment);
   assert.equal(status, 0, output);
   const [notice, comment, summary, ...more] = sent;
   assert.equal(notice, running(head));
   assert.equal(comment, '**NIT** [style] New.');
   assert.deepEqual(more, []);
   const verdict = `All read.\n\n**Verdict: BLOCK** at \`${head}\`\n`;
-  assert.ok(summary?.startsWith(`<!-- claude-review -->\n${recordOf(['b.ts'], true)}\n${verdict}`), summary);
+  assert.ok(summary?.startsWith(`<!-- claude-review -->\n${recordOf(['b.ts'], true)}\n${historyOf(1, true)}\n${verdict}`), summary);
   assert.ok(summary?.endsWith(`\n\n${SIGN_IN}`));
   assert.ok(output.includes(SIGN_IN), output);
   assert.doesNotMatch(output, /dummy-token/);
@@ -191,6 +196,24 @@ test('a defect plus NITs is BLOCK and records that the review blocks', async (co
   assert.ok(summary?.includes(`**Verdict: BLOCK** at \`${head}\``), summary ?? '');
   assert.ok(summary?.includes(recordOf([], true)), summary ?? '');
 });
+
+for (const [name, history, reviews] of [
+  ['with a history', `\n${historyLine(1, true, 'c'.repeat(40))}`, 2],
+  ['from before histories', '', 2],
+] as const) {
+  test(`a review after a record ${name} counts one more, and only a DEFECT is recorded as one`, async (context) => {
+    const block = { type: 'tool_use', id: 't', name: 'StructuredOutput', input: {} };
+    const findings = [{ path: 'a.ts', line: 3, severity: 'NEEDS JUSTIFICATION', body: 'Why?', posted: false, category: '' }];
+    const delta = { type: 'input_json_delta', partial_json: JSON.stringify({ findings, notes: 'All read.' }) };
+    const { environment } = await fakeApi(context, block, delta);
+    const record = recordLine('a'.repeat(40), 'f'.repeat(40), [], true);
+    const earlier = JSON.stringify({ id: 3, body: `<!-- claude-review -->\n${record}${history}\nOld.` });
+    const { status, output, recordOf, historyOf, sent } = await runMain(context, {}, environment, 'src/a.ts', earlier);
+    assert.equal(status, 0, output);
+    assert.ok(sent[0]?.includes(`${record}${history}\n**Review running**`), sent[0] ?? '');
+    assert.ok(sent.at(-1)?.includes(`${recordOf([], true)}\n${historyOf(reviews, false)}\n`), sent.at(-1) ?? '');
+  });
+}
 
 test('nits-block true makes a NIT-only review BLOCK and record that it blocks', async (context) => {
   const { status, output, head, recordOf, sent } = await reviewOutcome(context, [nit(3, 'clarity')], {

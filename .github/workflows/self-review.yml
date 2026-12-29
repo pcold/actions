@@ -2,7 +2,6 @@ name: Self-review
 
 on:
   pull_request:
-    # synchronize and edited start no review; they only check the head again.
     types: [opened, reopened, labeled, synchronize, edited]
 
 permissions: {}

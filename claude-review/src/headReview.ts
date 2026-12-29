@@ -35,7 +35,7 @@ export function judgeHead({
         message: [
           `The completed review of ${currentHead} has blocking findings.`,
           'Fix a DEFECT. For NEEDS JUSTIFICATION, put the justification in the pull request description.',
-          'Then add the re-review label.',
+          'Then add the re-review label, unless the push already started a review.',
         ].join(' '),
       };
     }
