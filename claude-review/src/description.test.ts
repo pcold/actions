@@ -37,7 +37,8 @@ function problemsOf(body: string | null, { title = TITLE, author = 'someone', mi
 
 test('a good body passes, with or without footers, comments and Windows line ends', () => {
   const trailer = 'Co-authored-by: XYZ-9 <a@b.c>';
-  const footers = `<!-- agent XYZ-9 -->\n${GOOD}\n\n${CLAUDE_FOOTER}\n\n${CURSOR_FOOTER}\n${trailer}`;
+  const inList = '- Item\n\n    <!-- See\n\n    XYZ-9 -->';
+  const footers = ['<!-- agent XYZ-9 -->', GOOD, CLAUDE_FOOTER, CURSOR_FOOTER, trailer, inList].join('\n\n');
   for (const body of [GOOD, footers, footers.replaceAll('\n', '\r\n')]) {
     assert.deepEqual(problemsOf(body), []);
   }
@@ -121,6 +122,9 @@ test('a section needs its label and some prose of its own', () => {
     '**Not verified**\n\nA live run.',
     'Not verified: a live run.',
     '- **Verified:** the unit tests.\n- **Not verified:** a live run.',
+    '1. Verified: the unit tests.\n2. Not verified: a live run.',
+    '- [x] Verified: the unit tests.',
+    '* [ ] Not verified: a live run.',
     '## Verified\n\n### Unit tests\n\nThey passed.',
     '## Verified\n\n## Not verified\n\nA live run.',
   ];
@@ -130,6 +134,7 @@ test('a section needs its label and some prose of its own', () => {
   const refused = [
     '',
     '## Verified',
+    '## Verified\n\n<details open>\n</details>',
     '## Verified\n\n## Notes\n\nMore.',
     '**Verified**\n\n### Notes\n\nMore.',
     '## Tests\n\nI verified it.',

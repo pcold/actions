@@ -15,10 +15,10 @@ const TITLE_TICKET = /^[A-Z][A-Z0-9]+-\d+\b/;
 const TICKET_LINE = /^[ \t]*Ticket:[ \t]*([A-Z][A-Z0-9]+-\d+)[ \t]*$/gm;
 const STANDARDS = 'AES CVE CWE ECMA ES GPT HMAC HTTP ISO JDK JEP JSR PEP PKCS RFC RSA SHA TLS UTF'.split(' ');
 
-const FENCE = /^[ \t]*(?<fence>`{3,}|~{3,})[^`\n]*\n[\s\S]*?(?:^[ \t]*\k<fence>[`~]*[ \t]*$|(?![\s\S]))/gm;
+const FENCE = /^[ \t]*(?<fence>`{3,}(?!`)|~{3,}(?!~))[^`\n]*\n[\s\S]*?(?:^[ \t]*\k<fence>[`~]*[ \t]*$|(?![\s\S]))/gm;
 const INLINE_CODE = /(?<!`)(?<ticks>`+)(?!`).*?(?<!`)\k<ticks>(?!`)/;
 const CURSOR_SUMMARY = /<!-- CURSOR_SUMMARY -->[\s\S]*?<!-- \/CURSOR_SUMMARY -->/;
-const COMMENT_BLOCK = /^ {0,3}<!--[\s\S]*?(?:-->|(?![\s\S]))/;
+const COMMENT_BLOCK = /^[ \t]*<!--[\s\S]*?-->|^ {0,3}<!--[\s\S]*/;
 const INLINE_COMMENT = /<!--(?:(?!\n[ \t]*\n)[\s\S])*?-->/;
 const CODE_OR_COMMENT = new RegExp(
   [FENCE, INLINE_CODE, CURSOR_SUMMARY, COMMENT_BLOCK, INLINE_COMMENT].map(({ source }) => source).join('|'),
@@ -29,10 +29,11 @@ const TOOL_LINE =
 const TRAILER = /^(?:Co-authored-by|Claude-Session):.*$/gim;
 const CURSOR_LINKS = /<div><a href="https:\/\/cursor\.com\/[\s\S]*?<\/div>/g;
 
-const TAG = /<\/?[a-z][a-z0-9-]*(?:\s+[\w:-]+=(?:"[^"]*"|'[^']*'|[^\s"'<>]+))*\s*\/?>/gi;
+const TAG =
+  /<\/?[a-z][a-z0-9-]*(?:\s+(?:open|checked|disabled|controls|hidden)\b|\s+[\w:-]+=(?:"[^"]*"|'[^']*'|[^\s"'<>]+))*\s*\/?>/gi;
 const ENTITY_OR_URL = /&\w+;|https?:\/\/[^\s)>]+/gi;
 const HEADING = /^[ \t]*(#{1,6})[ \t]/;
-const SECTION = /^\s*(?:(?:#{1,6}|[-+])\s+)?(?:not )?verified\s*(?::(.*))?$/i;
+const SECTION = /^\s*(?:(?:#{1,6}|[-+*]|\d+[.)])\s+(?:\[[ x]\]\s+)?)?(?:not )?verified\s*(?::(.*))?$/i;
 
 function writtenText(body: string): string {
   return body
@@ -54,7 +55,7 @@ function headingLevel(line: string): number | undefined {
 }
 
 function saysWhatWasVerified(lines: readonly string[]): boolean {
-  const plain = lines.map((line) => line.replaceAll(/[*_]/g, ''));
+  const plain = lines.map((line) => line.replaceAll(/[*_]+(?=\S)|(?<=\S)[*_]+/g, ''));
   return plain.some((line, index) => {
     const section = SECTION.exec(line);
     if (!section) {
