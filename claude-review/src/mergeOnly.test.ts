@@ -43,11 +43,12 @@ function pullRequest(context: TestContext): Pull {
     },
     merge: (files) => {
       const args = ['merge', '--quiet', '--no-ff', '--no-commit', 'main'];
-      if (files) {
-        spawnSync('git', args, { cwd: directory });
-      } else {
+      try {
         git(...args);
+      } catch (error) {
+        assert.ok(files, String(error));
       }
+      git('rev-parse', '--verify', 'MERGE_HEAD');
       return commit(files ?? {});
     },
     refusal: () => checkMerge('main', 'HEAD', directory).refusal,
