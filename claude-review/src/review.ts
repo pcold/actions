@@ -178,7 +178,7 @@ export interface CompletedReview {
   readonly history?: ReviewHistory;
 }
 
-export function historyOf({ history, blocking = false }: CompletedReview): ReviewHistory {
+export function historyOf({ history, blocking = true }: CompletedReview): ReviewHistory {
   return history ?? { reviews: 1, defect: blocking, patch: '' };
 }
 

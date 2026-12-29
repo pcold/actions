@@ -82,7 +82,7 @@ The `re-review` label skips these rules and always starts a review. A push while
 
 - A push starts a review only if `types` has `synchronize`.
 - A review that fails or is cancelled does not count.
-- A record from before the workflow counted reviews counts as one review. Its blocking findings count as a `DEFECT`.
+- A record from before the workflow counted reviews counts as one review. It counts as a review with a `DEFECT` unless it says that no finding blocks.
 - A new review cancels the one in progress on the same pull request. A push that starts no review cancels nothing. Decisions on the same pull request wait for each other, so an older run does not cancel the review of a newer head.
 - After every review, the workflow removes the `re-review` label, whether the review finished, failed, or was cancelled. You can then add the label again.
 - The log of `Decide` gives the reason for each decision. If that job fails, `Claude review` fails too.
@@ -91,8 +91,8 @@ The `re-review` label skips these rules and always starts a review. A push while
 
 The check is named `review / Claude review`. The first part is the ID of the job in your workflow, `review` in the example. The second part never changes. Before you require the check, note these points:
 
-- With `synchronize` in `types`, a push that starts no review reports the check as skipped, and GitHub counts a skipped check as passed. Require [`head-review / Review at head`](#require-a-review-at-the-head) instead. Without `synchronize`, a push leaves the new head without the check, and the pull request cannot merge until someone adds `re-review`.
-- If a pull request is reopened at a head that the last review does not cover, and the rules start no review, the check fails until someone adds `re-review`. A skipped check would let that head merge.
+- With `synchronize` or `edited` in `types`, a push or an edit that starts no review reports the check as skipped, and GitHub counts a skipped check as passed. Require [`head-review / Review at head`](#require-a-review-at-the-head) instead, and set `high-risk-changed-files` to `1` there to hold every pull request. Without `synchronize`, a push leaves the new head without the check, and the pull request cannot merge until someone adds `re-review`.
+- If a pull request is reopened at a head that the last review does not cover, and the rules start no review, the check fails until someone adds `re-review`. With `synchronize` or `edited` in `types`, a later push or edit can still replace that failure with a skipped check.
 - Keep the `if` line from the example. GitHub counts a skipped check as passed. Without that line, any other label reports `review / Claude review` as skipped on a head that nobody reviewed. With it, that label reports a skipped check named only `review`.
 - The check passes when the review finishes, even if the verdict is `BLOCK`.
 - The skipped review of a new Dependabot pull request counts as passed.

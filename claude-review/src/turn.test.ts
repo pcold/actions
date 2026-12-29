@@ -65,11 +65,11 @@ test('a pull request reopened at a head without a review is held, and one reopen
   assert.equal(decide({ reopened: true, head: earlier, readLastReview }), 'skip');
 });
 
-test('a record from before histories counts as one review, whose blocking findings stand for a DEFECT', () => {
-  for (const blocking of [true, false]) {
-    const { history: _history, ...last } = reviewed(1, blocking);
-    assert.equal(decide({ readLastReview: () => last }), blocking ? 'review' : 'skip');
-  }
+test('a record from before histories counts as one review with a DEFECT, unless it says that nothing blocks', () => {
+  const { history: _history, blocking: _blocking, ...last } = reviewed(1, true);
+  assert.equal(decide({ readLastReview: () => last }), 'review');
+  assert.equal(decide({ readLastReview: () => ({ ...last, blocking: true }) }), 'review');
+  assert.equal(decide({ readLastReview: () => ({ ...last, blocking: false }) }), 'skip');
 });
 
 const LINES = Array.from({ length: 30 }, (_, index) => `line ${index}`);
