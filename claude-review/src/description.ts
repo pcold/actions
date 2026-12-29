@@ -15,7 +15,8 @@ const TITLE_TICKET = /^[A-Z][A-Z0-9]+-\d+\b/;
 const TICKET_LINE = /^[ \t]*Ticket:[ \t]*([A-Z][A-Z0-9]+-\d+)[ \t]*$/gm;
 const STANDARDS = 'AES CVE CWE ECMA ES GPT HMAC HTTP ISO JDK JEP JSR PEP PKCS RFC RSA SHA TLS UTF'.split(' ');
 
-const FENCE = /^[ \t]*(?<fence>`{3,}(?!`)|~{3,}(?!~))[^`\n]*\n[\s\S]*?(?:^[ \t]*\k<fence>[`~]*[ \t]*$|(?![\s\S]))/gm;
+const FENCE =
+  /^(?:[ \t>]|(?:[-+*]|\d+[.)])[ \t])*(?<fence>`{3,}(?!`)|~{3,}(?!~))[^`\n]*\n[\s\S]*?(?:^[ \t>]*\k<fence>[`~]*[ \t]*$|(?![\s\S]))/gm;
 const INLINE_CODE = /(?<!`)(?<ticks>`+)(?!`).*?(?<!`)\k<ticks>(?!`)/;
 const CURSOR_SUMMARY = /<!-- CURSOR_SUMMARY -->[\s\S]*?<!-- \/CURSOR_SUMMARY -->/;
 const COMMENT_BLOCK = /^[ \t]*<!--[\s\S]*?-->|^ {0,3}<!--[\s\S]*/;

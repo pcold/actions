@@ -101,6 +101,19 @@ test('only prose counts toward the minimum, which the caller sets', () => {
   assert.deepEqual(problemsOf(body, { minimumWords: 6 }), []);
 });
 
+test('a fence that opens in a list or a block quote ends there, and its code is no prose', () => {
+  const fences = [
+    '- ```sh\n  npm test\n  ```',
+    '1. ~~~\n   npm test\n   ~~~',
+    '- * ```\n    npm test\n    ```',
+    '> ```\n> npm test\n> ```',
+  ];
+  for (const fence of fences) {
+    assert.deepEqual(problemsOf([PROSE, fence, VERIFIED, TICKET_LINE].join('\n\n')), [], fence);
+    assert.deepEqual(problemsOf([PROSE, '## Verified', fence, TICKET_LINE].join('\n\n')), [NO_SECTION], fence);
+  }
+});
+
 test('a lone angle bracket hides no prose, and a tag is no word', () => {
   const paragraph = `Retries stop when attempts <max, or at \`<script\`. ${PROSE}The state goes from open -> closed.`;
   assert.deepEqual(problemsOf([paragraph, VERIFIED, TICKET_LINE].join('\n\n')), []);
