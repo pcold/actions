@@ -15,14 +15,14 @@ const TITLE_TICKET = /^[A-Z][A-Z0-9]+-\d+\b/;
 const TICKET_LINE = /^[ \t]*Ticket:[ \t]*([A-Z][A-Z0-9]+-\d+)[ \t]*$/gm;
 const STANDARDS = 'AES CVE CWE ECMA ES GPT HMAC HTTP ISO JDK JEP JSR PEP PKCS RFC RSA SHA TLS UTF'.split(' ');
 
-const FENCE =
-  /^(?:[ \t>]|(?:[-+*]|\d+[.)])[ \t])*(?<fence>`{3,}(?!`)|~{3,}(?!~))[^`\n]*\n[\s\S]*?(?:^[ \t>]*\k<fence>[`~]*[ \t]*$|(?![\s\S]))/gm;
+const FENCE_START = /^((?:[ \t>]|(?:[-+*]|\d+[.)])[ \t]|\[[ xX]\][ \t])*)(`{3,}(?=[^`]*$)|~{3,})/;
+const COMMENT_START = /^[ \t]*<!--/;
+const CURSOR_SUMMARY = /<!-- CURSOR_SUMMARY -->[\s\S]*?<!-- \/CURSOR_SUMMARY -->/g;
 const INLINE_CODE = /(?<!`)(?<ticks>`+)(?!`).*?(?<!`)\k<ticks>(?!`)/;
-const CURSOR_SUMMARY = /<!-- CURSOR_SUMMARY -->[\s\S]*?<!-- \/CURSOR_SUMMARY -->/;
 const COMMENT_BLOCK = /^[ \t]*<!--[\s\S]*?-->|^ {0,3}<!--[\s\S]*/;
 const INLINE_COMMENT = /<!--(?:(?!\n[ \t]*\n)[\s\S])*?-->/;
 const CODE_OR_COMMENT = new RegExp(
-  [FENCE, INLINE_CODE, CURSOR_SUMMARY, COMMENT_BLOCK, INLINE_COMMENT].map(({ source }) => source).join('|'),
+  [INLINE_CODE, COMMENT_BLOCK, INLINE_COMMENT].map(({ source }) => source).join('|'),
   'gm',
 );
 const TOOL_LINE =
@@ -36,9 +36,59 @@ const ENTITY_OR_URL = /&\w+;|https?:\/\/[^\s)>]+/gi;
 const HEADING = /^[ \t]*(#{1,6})[ \t]/;
 const SECTION = /^\s*(?:(?:#{1,6}|[-+*]|\d+[.)])\s+(?:\[[ x]\]\s+)?)?(?:not )?verified\s*(?::(.*))?$/i;
 
-function writtenText(body: string): string {
-  return body
-    .replaceAll(/\r\n?/g, '\n')
+interface Fence {
+  readonly mark: string;
+  readonly quote: RegExp;
+  readonly indent: number;
+  readonly inListItem: boolean;
+}
+
+function fenceStartingAt(line: string): Fence | undefined {
+  const [, prefix = '', mark] = FENCE_START.exec(line) ?? [];
+  if (!mark) {
+    return undefined;
+  }
+  const quotes = prefix.split('>');
+  const lead = quotes.at(-1) ?? '';
+  const quote = new RegExp(`^(?:[ \\t]*>){${quotes.length - 1}}`);
+  return { mark, quote, indent: lead.length, inListItem: /\S/.test(lead) };
+}
+
+function placeIn({ mark, quote, indent, inListItem }: Fence, line: string): 'inside' | 'end' | 'outside' {
+  const content = line.replace(quote, '').trimEnd();
+  const text = content.trimStart();
+  const spaces = content.length - text.length;
+  if (!quote.test(line) || (inListItem && text && spaces === 0)) {
+    return 'outside';
+  }
+  const closes = text.startsWith(mark) && text === mark.charAt(0).repeat(text.length);
+  return closes && spaces < indent + 4 ? 'end' : 'inside';
+}
+
+function splitFences(text: string): { readonly prose: string; readonly code: string } {
+  const prose: string[] = [];
+  const code: string[] = [];
+  let fence: Fence | undefined;
+  let inComment = false;
+  for (const line of text.split('\n')) {
+    const place = fence ? placeIn(fence, line) : 'outside';
+    if (place === 'outside') {
+      fence = inComment ? undefined : fenceStartingAt(line);
+      prose.push(fence ? '' : line);
+      inComment = !fence && (inComment || COMMENT_START.test(line)) && !line.includes('-->');
+    }
+    if (place !== 'outside' || fence) {
+      code.push(line);
+    }
+    if (place === 'end') {
+      fence = undefined;
+    }
+  }
+  return { prose: prose.join('\n'), code: code.join('\n') };
+}
+
+function withoutToolText(prose: string): string {
+  return prose
     .replaceAll(CODE_OR_COMMENT, (match) => (match.trimStart().startsWith('<!--') ? '' : match))
     .replaceAll(TOOL_LINE, '')
     .replaceAll(TRAILER, '')
@@ -73,19 +123,20 @@ export function reviewDescription({ title, body, author }: DescribedPull, minimu
   if (author === DEPENDABOT) {
     return { summary: 'Dependabot wrote this pull request, so its description is not checked.', problems: [] };
   }
-  const text = writtenText(body ?? '');
-  const lines = text.replaceAll(FENCE, '').split('\n');
+  const { prose, code } = splitFences((body ?? '').replaceAll(/\r\n?/g, '\n').replaceAll(CURSOR_SUMMARY, ''));
+  const written = withoutToolText(prose);
+  const lines = written.split('\n');
   const ticket = TITLE_TICKET.exec(title)?.[0];
   const problems: string[] = [];
   if (!ticket) {
     problems.push('The title does not start with a ticket ID, such as "ABC-123: ".');
   }
-  const named = [...lines.join('\n').matchAll(TICKET_LINE)].map(([, id]) => id);
+  const named = [...written.matchAll(TICKET_LINE)].map(([, id]) => id);
   if (!ticket || !named.includes(ticket)) {
     problems.push(`The description has no "Ticket: ${ticket ?? '<TEAM>-<n>'}" line that matches the title.`);
   }
   const team = ticket?.split('-')[0];
-  const others = [...text.matchAll(ANY_CASE_TICKET)]
+  const others = [...`${written}\n${code}`.matchAll(ANY_CASE_TICKET)]
     .filter(([, prefix = '']) => {
       const capitals = prefix.toUpperCase();
       return capitals === team || (prefix === capitals && !STANDARDS.includes(prefix));

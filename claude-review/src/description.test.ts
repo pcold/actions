@@ -114,6 +114,23 @@ test('a fence that opens in a list or a block quote ends there, and its code is 
   }
 });
 
+test('a fence ends where GitHub ends it, and hides nothing after it', () => {
+  const fences = [
+    '- [x] ```sh\n  npm test\n  ```',
+    '```md\n1. Run it:\n\n    ```sh\n    npm test\n    ```\n```',
+    '```md\n> ```sh\n> npm test\n> ```\n```',
+    '````md\n```sh\nnpm test\n```\n````',
+    '~~~ts `x`\na\n~~~',
+    '> ```\n> npm test',
+    '- ```sh\n  npm test',
+    '<!-- Template:\n```sh\nnpm test\n-->',
+  ];
+  for (const fence of fences) {
+    assert.deepEqual(problemsOf([PROSE, fence, VERIFIED, TICKET_LINE].join('\n\n')), [], fence);
+  }
+  assert.deepEqual(problemsOf(['```sh\nnpm test', GOOD].join('\n\n')), [NO_TICKET_LINE, tooShort(0), NO_SECTION]);
+});
+
 test('a lone angle bracket hides no prose, and a tag is no word', () => {
   const paragraph = `Retries stop when attempts <max, or at \`<script\`. ${PROSE}The state goes from open -> closed.`;
   assert.deepEqual(problemsOf([paragraph, VERIFIED, TICKET_LINE].join('\n\n')), []);
