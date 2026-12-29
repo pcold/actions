@@ -10,32 +10,47 @@ export interface DescriptionReview {
 }
 
 const DEPENDABOT = 'dependabot[bot]';
-const TICKET = /\b([A-Z][A-Z0-9]+)-\d+\b/g;
+const ANY_CASE_TICKET = /\b([A-Z][A-Z0-9]+)-\d+\b/gi;
 const TITLE_TICKET = /^[A-Z][A-Z0-9]+-\d+\b/;
 const TICKET_LINE = /^[ \t]*Ticket:[ \t]*([A-Z][A-Z0-9]+-\d+)[ \t]*$/gm;
-const STANDARDS = 'AES CVE CWE ECMA ES GPT HTTP ISO JDK PEP RFC RSA SHA TLS UTF'.split(' ');
+const STANDARDS = 'AES CVE CWE ECMA ES GPT HMAC HTTP ISO JDK JEP JSR PEP PKCS RFC RSA SHA TLS UTF'.split(' ');
 
 const FENCE = /^[ \t]*(?<fence>`{3,}|~{3,})[^`\n]*\n[\s\S]*?(?:^[ \t]*\k<fence>[`~]*[ \t]*$|(?![\s\S]))/gm;
 const INLINE_CODE = /(?<!`)(?<ticks>`+)(?!`).*?(?<!`)\k<ticks>(?!`)/;
-const COMMENT = /<!--[\s\S]*?(?:-->|(?![\s\S]))/;
-const CODE_OR_COMMENT = new RegExp([FENCE, INLINE_CODE, COMMENT].map(({ source }) => source).join('|'), 'gm');
-const FOOTER =
-  /^[^\p{L}\p{N}\n]*Generated (?:with|by) \[.*$|^Co-authored-by:.*$|<div><a href="https:\/\/cursor\.com\/[\s\S]*?<\/div>/gimu;
+const CURSOR_SUMMARY = /<!-- CURSOR_SUMMARY -->[\s\S]*?<!-- \/CURSOR_SUMMARY -->/;
+const COMMENT_BLOCK = /^ {0,3}<!--[\s\S]*?(?:-->|(?![\s\S]))/;
+const INLINE_COMMENT = /<!--(?:(?!\n[ \t]*\n)[\s\S])*?-->/;
+const CODE_OR_COMMENT = new RegExp(
+  [FENCE, INLINE_CODE, CURSOR_SUMMARY, COMMENT_BLOCK, INLINE_COMMENT].map(({ source }) => source).join('|'),
+  'gm',
+);
+const TOOL_LINE =
+  /^[^\p{L}\p{N}\n]*(?:Generated|Made) (?:with|by) \[?(?:Claude Code|Cursor)(?:\]\([^)\n]*\))?[^\p{L}\p{N}\n]*$/gimu;
+const TRAILER = /^(?:Co-authored-by|Claude-Session):.*$/gim;
+const CURSOR_LINKS = /<div><a href="https:\/\/cursor\.com\/[\s\S]*?<\/div>/g;
 
-const HEADING = /^[ \t]*#{1,6}[ \t]/;
-const SECTION = /^\s*(?:#{1,6}\s+)?(?:not )?verified\s*(?::(.*))?$/i;
+const TAG = /<\/?[a-z][a-z0-9-]*(?:\s+[\w:-]+=(?:"[^"]*"|'[^']*'|[^\s"'<>]+))*\s*\/?>/gi;
+const ENTITY_OR_URL = /&\w+;|https?:\/\/[^\s)>]+/gi;
+const HEADING = /^[ \t]*(#{1,6})[ \t]/;
+const SECTION = /^\s*(?:(?:#{1,6}|[-+])\s+)?(?:not )?verified\s*(?::(.*))?$/i;
 
 function writtenText(body: string): string {
   return body
     .replaceAll(/\r\n?/g, '\n')
-    .replaceAll(CODE_OR_COMMENT, (match) => (match.startsWith('<!--') ? '' : match))
-    .replaceAll(FOOTER, '');
+    .replaceAll(CODE_OR_COMMENT, (match) => (match.trimStart().startsWith('<!--') ? '' : match))
+    .replaceAll(TOOL_LINE, '')
+    .replaceAll(TRAILER, '')
+    .replaceAll(CURSOR_LINKS, '');
 }
 
 function wordCount(lines: readonly string[]): number {
   const prose = lines.filter((line) => !HEADING.test(line)).join('\n');
-  const words = prose.replaceAll(TICKET_LINE, '').replaceAll(/<\/?[a-z][^>]*>|&\w+;|https?:\/\/[^\s)>]+/gi, ' ');
+  const words = prose.replaceAll(TICKET_LINE, '').replaceAll(TAG, ' ').replaceAll(ENTITY_OR_URL, ' ');
   return words.split(/\s+/).filter((word) => /\p{L}/u.test(word)).length;
+}
+
+function headingLevel(line: string): number | undefined {
+  return HEADING.exec(line)?.[1]?.length;
 }
 
 function saysWhatWasVerified(lines: readonly string[]): boolean {
@@ -45,8 +60,9 @@ function saysWhatWasVerified(lines: readonly string[]): boolean {
     if (!section) {
       return false;
     }
+    const level = headingLevel(line) ?? 6;
     const rest = plain.slice(index + 1);
-    const end = rest.findIndex((next) => HEADING.test(next) || SECTION.test(next));
+    const end = rest.findIndex((next) => SECTION.test(next) || (headingLevel(next) ?? 7) <= level);
     return wordCount([section[1] ?? '', ...rest.slice(0, end < 0 ? undefined : end)]) > 0;
   });
 }
@@ -67,9 +83,13 @@ export function reviewDescription({ title, body, author }: DescribedPull, minimu
     problems.push(`The description has no "Ticket: ${ticket ?? '<TEAM>-<n>'}" line that matches the title.`);
   }
   const team = ticket?.split('-')[0];
-  const others = [...text.matchAll(TICKET)]
-    .filter(([id, prefix = '']) => id !== ticket && (prefix === team || !STANDARDS.includes(prefix)))
-    .map(([id]) => id);
+  const others = [...text.matchAll(ANY_CASE_TICKET)]
+    .filter(([, prefix = '']) => {
+      const capitals = prefix.toUpperCase();
+      return capitals === team || (prefix === capitals && !STANDARDS.includes(prefix));
+    })
+    .map(([id]) => id.toUpperCase())
+    .filter((id) => id !== ticket);
   if (ticket && others.length > 0) {
     problems.push(`The description names another ticket: ${[...new Set(others)].join(', ')}.`);
   }
