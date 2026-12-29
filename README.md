@@ -91,7 +91,7 @@ The `re-review` label skips these rules and always starts a review. A push while
 
 The review's check is named `review / Claude review`, and the verdict's is `review / Review verdict`. The first part is the ID of the job in your workflow, `review` in the example. The second part never changes. Before you require `review / Claude review`, note these points:
 
-- With `synchronize` or `edited` in `types`, a push or an edit that starts no review reports the check as skipped, and GitHub counts a skipped check as passed. Require [`review / Review verdict`](#verdict-check) instead. Without `synchronize`, a push leaves the new head without the check, and the pull request cannot merge until someone adds `re-review`.
+- With `synchronize` or `edited` in `types`, a push or an edit that starts no review reports the check as skipped, and GitHub counts a skipped check as passed. Require the status [`review/verdict`](#mirror-the-verdict-as-a-status) instead. Without `synchronize`, a push leaves the new head without the check, and the pull request cannot merge until someone adds `re-review`.
 - If a pull request is reopened at a head that the last review does not cover, and the rules start no review, the check fails until someone adds `re-review`. With `synchronize` or `edited` in `types`, a later push or edit can still replace that failure with a skipped check.
 - Keep the `if` line from the example. GitHub counts a skipped check as passed. Without that line, any other label reports `review / Claude review` as skipped on a head that nobody reviewed, and judges the verdict again. With it, that label reports a skipped check named only `review`.
 - The check passes when the review finishes, even if the verdict is `BLOCK`.
@@ -99,12 +99,13 @@ The review's check is named `review / Claude review`, and the verdict's is `revi
 
 #### Verdict check
 
-After every review, even a skipped, failed, or cancelled one, a last job named `Review verdict` reads the verdict in the summary comment. It passes only if that verdict is `CLEAN` or `PROCEED WITH JUSTIFICATIONS`, and is for the current head commit. It covers every pull request, high-risk or not. To make a `BLOCK` stop a merge, require `review / Review verdict`.
+After every review, even a skipped, failed, or cancelled one, a last job named `Review verdict` reads the verdict in the summary comment. It passes only if that verdict is `CLEAN` or `PROCEED WITH JUSTIFICATIONS`, and is for the current head commit. It covers every pull request, high-risk or not. To make a `BLOCK` stop a merge, require the status [`review/verdict`](#mirror-the-verdict-as-a-status), or this check if you do not add that workflow.
 
 - **Every push needs a verdict of its own.** After a push that starts no review, the check fails until someone adds `re-review`, even if the last verdict is `CLEAN` or the push only merges the base branch. A change of the base branch does not reset the verdict. Require [`head-review / Review at head`](#require-a-review-at-the-head) too if that matters to you.
 - **Reaching the limit of two reviews does not make the check pass.** If the last verdict is then `BLOCK` or for an older head, the check fails, and says that no push starts another review. [`mark-ready.yml`](#mark-a-draft-ready) also returns the pull request to draft. The `verdict` job cannot, because GitHub asks for `contents: write` to do so, and callers of this workflow do not grant it.
 - **The failure names the open `DEFECT` threads.** It leaves out the threads that [`resolve-stale-threads.yml`](#resolve-stale-threads) would resolve. A fixed `DEFECT` stays in the list if someone replied to it, or if another finding in its file still stands. It cannot list a `DEFECT` on a line outside the diff, because that is an ordinary comment.
-- **A new review clears the verdict, but the check waits for it.** Until that review ends, the check keeps its earlier result at the same head, and is missing at a new head. A pull request that passed can thus still merge during a `re-review`. If the review does not finish, or another event such as `edited` runs the check in the meantime, the check fails.
+- **A new review clears the verdict.** If it does not finish, the check fails. The check also fails if another event, such as `edited`, runs it while the `re-review` label is on. GitHub reports this check only after the review, so an earlier pass at the same head stays until then. The status `review/verdict` turns pending at once instead.
+- **A stale verdict says so.** After a push that starts no review, the job changes the heading of the summary comment to `STALE (reviewed <old>, head is <new>)` and collapses the rest.
 - **A Dependabot pull request fails** until someone adds `re-review`.
 - **A failure also fails the `review` job of your workflow.** A job with `needs: review` is then skipped, unless its `if` has a function such as `!cancelled()`. If you call `resolve-stale-threads.yml`, add the `if` line from [Optional checks](#optional-checks). Without it, stale threads stay open until a verdict passes.
 
@@ -148,17 +149,18 @@ Review model: `claude-opus-5-6` (high risk)
 
 ### Optional checks
 
-Three more reusable workflows build on the review. None runs until you add it. Each one is a job in the workflow that calls the review, and works with the reusable workflow or with the action alone.
+Four more reusable workflows build on the review. None runs until you add it. Each one is a job in the workflow that calls the review, and works with the reusable workflow or with the action alone.
 
 | Workflow | Check name in the example | Permissions to grant |
 | --- | --- | --- |
+| `review-status.yml` | `review/verdict`, a commit status | `contents: read`, `pull-requests: read`, `checks: read`, `statuses: write` |
 | `review-at-head.yml` | `head-review / Review at head` | `contents: read`, `pull-requests: read` |
 | `resolve-stale-threads.yml` | `resolve-threads / Resolve stale threads` | `contents: write`, `pull-requests: write` |
 | `mark-ready.yml` | `mark-ready / Mark ready` | `contents: write`, `pull-requests: write`, `checks: read`, `statuses: read` |
 
-The first part of each check name is the ID of the job in your workflow. The second part never changes.
+The first part of each check name is the ID of the job in your workflow. The second part never changes. The name of the commit status never changes either.
 
-This example adds all three to the workflow from [Add it to a repository](#add-it-to-a-repository). The `review` job stays as it is.
+This example adds all four to the workflow from [Add it to a repository](#add-it-to-a-repository). The `review` job stays as it is.
 
 ```yaml
 on:
@@ -166,8 +168,20 @@ on:
     types: [opened, reopened, labeled, synchronize, edited]
 
 jobs:
+  review-status-start:
+    permissions: { contents: read, pull-requests: read, checks: read, statuses: write }
+    uses: pcold/actions/.github/workflows/review-status.yml@main
+    with:
+      starting: true
+
   review:
     # As before.
+
+  review-status:
+    needs: [review-status-start, review]
+    if: always()
+    permissions: { contents: read, pull-requests: read, checks: read, statuses: write }
+    uses: pcold/actions/.github/workflows/review-status.yml@main
 
   head-review:
     needs: review
@@ -186,7 +200,7 @@ jobs:
     uses: pcold/actions/.github/workflows/resolve-stale-threads.yml@main
 
   mark-ready:
-    needs: [review, resolve-threads]
+    needs: [review, review-status, resolve-threads]
     if: ${{ !cancelled() }}
     permissions:
       contents: write
@@ -195,6 +209,14 @@ jobs:
       statuses: read
     uses: pcold/actions/.github/workflows/mark-ready.yml@main
 ```
+
+#### Mirror the verdict as a status
+
+`review-status.yml` sets the commit status `review/verdict` on the head commit. Require it, and the checks box alone answers whether the review lets the pull request merge. It is a success if the verdict for this commit is `CLEAN` or `PROCEED WITH JUSTIFICATIONS`, and a failure if the verdict is `BLOCK` or this commit has none. It is pending while a review of this commit is about to start or is running.
+
+- **Call it twice, as in the example.** The call with `starting: true` sets the status to pending as soon as the run starts, so an earlier pass at the same commit does not stay green during a `re-review`. The other call sets the result. Keep its `needs` and its `if: always()`, or the status stays pending.
+- **An event during a review keeps the status pending.** The result is a success only while the `re-review` label is off and no review of the commit is running.
+- **A pull request from a fork gets no status,** because its token is read-only.
 
 #### Require a review at the head
 
@@ -230,7 +252,7 @@ It resolves nothing if no completed review covers the head, or if the pull reque
 `mark-ready.yml` marks a draft pull request ready for review when all of these are true at its current head:
 
 - Every required check passed. As in GitHub, a skipped or neutral check counts as passed.
-- The [`Review verdict`](#verdict-check) check passed, if it ran at this head. It does not have to be a required check.
+- The [`Review verdict`](#verdict-check) check and the [`review/verdict`](#mirror-the-verdict-as-a-status) status passed, if they exist at this head. They do not have to be required.
 - The last review completed at this head, and its verdict is `CLEAN` or `PROCEED WITH JUSTIFICATIONS`.
 - No review thread is unresolved. A `NIT` thread that nobody answered does not count.
 - Neither the title nor the description contains `hold-marker`, in any case.
@@ -341,7 +363,7 @@ Keep the job's `timeout-minutes` above the action's, so that the action can repo
 
 ### What it leaves
 
-- **A summary comment.** It reads "Review running" during the review, then shows the verdict, the count for each severity, and a `Review auth:` line that names who paid. The job log has the same line. Each later run edits the same comment. Two hidden lines in it are the review record. The first describes the last completed review, for the [optional checks](#optional-checks). The second holds the number of completed reviews, whether the last one found a `DEFECT`, and the patch ID of its diff, for [the decision to review](#when-it-reviews) and [the return to draft](#mark-a-draft-ready). Deleting the comment resets the count. If the review stops early, the comment says "Review incomplete" and gives the reason.
+- **A summary comment.** It reads "Review running" during the review, then shows a heading with the verdict and the short SHA that it covers, the count for each severity, and a `Review auth:` line that names who paid. The job log has the same line. Each later run edits the same comment. Two hidden lines in it are the review record. The first describes the last completed review, for the [optional checks](#optional-checks). The second holds the number of completed reviews, whether the last one found a `DEFECT`, and the patch ID of its diff, for [the decision to review](#when-it-reviews) and [the return to draft](#mark-a-draft-ready). Deleting the comment resets the count. If the review stops early, the comment says "Review incomplete" and gives the reason.
 - **A comment for each new finding.** The comment is on the finding's line. If the diff does not contain that line, the finding becomes an ordinary pull request comment. A `NIT` comment starts with its category tag, such as `[style]`. The review keeps at most 3 new NITs. An earlier NIT that still stands is kept as well.
 - **`$RUNNER_TEMP/claude-review-messages.json`.** This file is a JSON array of the messages from the agent's run. The action writes it last, after the final summary, for both finished and incomplete reviews. Each finding in the structured output has a `category`. A NIT's category is one of `naming`, `style`, `docs`, `tests`, `clarity`, or `other`. An incomplete review fails the step, so a later step that reads the file needs `if: always()`. The file is missing if the action stops before the review starts, if the job is cancelled, or if the final summary cannot be posted.
 

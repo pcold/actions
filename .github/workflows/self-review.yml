@@ -8,6 +8,12 @@ permissions: {}
 
 # Local paths, never @main, so that each pull request is reviewed by its own code.
 jobs:
+  review-status-start:
+    permissions: { contents: read, pull-requests: read, checks: read, statuses: write }
+    uses: ./.github/workflows/review-status.yml
+    with:
+      starting: true
+
   review:
     # GitHub gives a fork's run no secrets and no token that can comment.
     if: >-
@@ -23,6 +29,12 @@ jobs:
       rule-files: '- README.md'
     secrets:
       CLAUDE_CODE_OAUTH_TOKEN: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+
+  review-status:
+    needs: [review-status-start, review]
+    if: always()
+    permissions: { contents: read, pull-requests: read, checks: read, statuses: write }
+    uses: ./.github/workflows/review-status.yml
 
   head-review:
     needs: review
@@ -44,7 +56,7 @@ jobs:
     uses: ./.github/workflows/resolve-stale-threads.yml
 
   mark-ready:
-    needs: [review, resolve-threads]
+    needs: [review, review-status, resolve-threads]
     if: ${{ !cancelled() }}
     permissions:
       contents: write

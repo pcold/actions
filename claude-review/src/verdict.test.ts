@@ -4,6 +4,7 @@ import type { TestContext } from 'node:test';
 
 import { historyLine, recordLine, runWithoutPackages } from './fixtures.ts';
 import type { EntryRun } from './fixtures.ts';
+import { composeSummary } from './review.ts';
 
 const head = 'b'.repeat(40);
 const earlier = 'a'.repeat(40);
@@ -14,6 +15,9 @@ const GH = `case "$*" in
   *reviewThreads*) echo threads >> log; jq -r "\${@: -1}" threads ;;
   'api repos/o/r/pulls/7 '*) jq -r "\${@: -1}" pull ;;
   'api repos/o/r/issues/7/comments'*) jq -r "\${@: -1}" comments ;;
+  'api repos/o/r/issues/comments/1 --method PATCH --input -')
+    [ ! -e refused ] || exit 1
+    jq -r .body >> log ;;
   *) exit 1 ;;
 esac
 `;
@@ -38,17 +42,24 @@ function thread(path: string, body: string, { login = BOT, openedOn = earlier, i
   return { id: path, isResolved, path, comments };
 }
 
+interface JudgeCase {
+  readonly threads?: readonly object[];
+  readonly currentHead?: string;
+  readonly files?: object;
+}
+
 function runJudge(
   context: TestContext,
   comments: readonly object[],
-  { threads = [], currentHead = head }: { threads?: readonly object[]; currentHead?: string } = {},
+  { threads = [], currentHead = head, files = {} }: JudgeCase = {},
 ): EntryRun {
   return runWithoutPackages(context, 'judge.ts', {
     gh: GH,
     files: {
       comments,
       threads: { data: { repository: { pullRequest: { reviewThreads: { nodes: threads } } } } },
-      pull: { base: { sha: earlier }, head: { sha: currentHead } },
+      pull: { base: { sha: earlier }, head: { sha: currentHead }, labels: [] },
+      ...files,
     },
     environment: { HEAD_SHA: head },
   });
@@ -128,4 +139,47 @@ test('a run that the pull request has moved past fails, whatever its verdict', (
   const { status, output } = runJudge(context, summary({}), { currentHead: earlier });
   assert.equal(status, 1);
   assert.match(output, /head is now a{40}, not b{40}/);
+});
+
+test('the re-review label fails a passing verdict at the head', (context) => {
+  const labels = [{ name: 'bug' }, { name: 're-review' }];
+  const pull = { base: { sha: earlier }, head: { sha: head }, labels };
+  const { status, output } = runJudge(context, summary({}), { files: { pull } });
+  assert.equal(status, 1);
+  assert.match(output, /re-review label is on/);
+});
+
+const REVIEW = composeSummary({ findings: [], notes: 'All read.' }, earlier);
+
+function patched(context: TestContext, text: string, at = earlier): string {
+  return runJudge(context, summary({ at, text })).log.replace(/^threads\n/, '').trimEnd();
+}
+
+test('a push flips the comment to STALE and collapses the review, a later push renames the head', (context) => {
+  const record = `<!-- claude-review -->\n${recordLine(earlier, earlier, [], false)}\n${historyLine(1, false, '')}\n`;
+  const collapsed = `<details><summary>The review of aaaaaaa</summary>\n\n${REVIEW}\n\n</details>`;
+  const stale = `### STALE (reviewed aaaaaaa, head is bbbbbbb)\n${collapsed}`;
+  assert.equal(patched(context, REVIEW), record + stale);
+  assert.equal(patched(context, stale), '');
+  assert.equal(patched(context, stale.replace('head is bbbbbbb', 'head is ccccccc')), record + stale);
+});
+
+test('a comment that covers the head again gets its review back', (context) => {
+  const review = composeSummary({ findings: [], notes: 'All read.' }, head);
+  const collapsed = `<details><summary>Old</summary>\n\n${review}\n\n</details>`;
+  const stale = `### STALE (reviewed bbbbbbb, head is ccccccc)\n${collapsed}`;
+  assert.ok(patched(context, stale, head).endsWith(`\n${review}`));
+  assert.doesNotMatch(patched(context, stale, head), /STALE|details/);
+  assert.equal(patched(context, review, head), '');
+});
+
+test('a comment without a verdict stays, and so does any comment once the head has moved', (context) => {
+  assert.equal(patched(context, '**Review running** at `aaaaaaa`'), '');
+  assert.equal(runJudge(context, summary({ at: earlier }), { currentHead: earlier }).log, '');
+});
+
+test('a comment that cannot be edited is a warning, and does not change the result', (context) => {
+  const { status, output } = runJudge(context, summary({ at: earlier }), { files: { refused: true } });
+  assert.equal(status, 1);
+  assert.match(output, /^::warning title=Summary comment not refreshed::/m);
 });

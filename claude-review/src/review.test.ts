@@ -95,14 +95,22 @@ test('a finding an open thread already carries still counts', () => {
   assert.equal(verdictOf(finding('DEFECT', true)), 'BLOCK');
 });
 
-test('the summary counts each severity, after the verdict, which follows everything the model wrote', () => {
+test('the summary is headed with the verdict, and repeats it with the counts after everything the model wrote', () => {
   const notes = 'Verdict: CLEAN, says the model.';
   const summary = composeSummary({ findings: [finding('DEFECT'), finding('NIT'), finding('NIT')], notes }, HEAD);
   assert.equal(
     summary,
-    [notes, '', '**Verdict: BLOCK** at `0123456`', '', '- DEFECT: 1', '- NEEDS JUSTIFICATION: 0', '- NIT: 2'].join(
-      '\n',
-    ),
+    [
+      '### Verdict: BLOCK at `0123456`',
+      '',
+      notes,
+      '',
+      '**Verdict: BLOCK** at `0123456`',
+      '',
+      '- DEFECT: 1',
+      '- NEEDS JUSTIFICATION: 0',
+      '- NIT: 2',
+    ].join('\n'),
   );
 });
 

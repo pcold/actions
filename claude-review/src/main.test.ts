@@ -146,7 +146,7 @@ test('a finished review replaces its running notice with the verdict its finding
   assert.equal(notice, running(head));
   assert.equal(comment, '**NIT** [style] New.');
   assert.deepEqual(more, []);
-  const verdict = `All read.\n\n**Verdict: BLOCK** at \`${head}\`\n`;
+  const verdict = `### Verdict: BLOCK at \`${head}\`\n\nAll read.\n\n**Verdict: BLOCK** at \`${head}\`\n`;
   assert.ok(summary?.startsWith(`<!-- claude-review -->\n${recordOf(['b.ts'], true)}\n${historyOf(1, true)}\n${verdict}`), summary);
   assert.ok(summary?.endsWith(`\n\n${SIGN_IN}`));
   assert.ok(output.includes(SIGN_IN), output);
@@ -225,7 +225,7 @@ test('a git that cannot make the patch ID costs the review a warning, not its ve
   const { status, output, recordOf, sent } = await runMain(context, {}, environment, 'src/a.ts', { git });
   assert.equal(status, 0, output);
   assert.match(output, /::warning title=No patch ID recorded::/);
-  assert.ok(sent.at(-1)?.includes(`${recordOf([], false)}\n${historyLine(1, false, '')}\nNone.`), sent.at(-1) ?? '');
+  assert.ok(sent.at(-1)?.includes(`${recordOf([], false)}\n${historyLine(1, false, '')}\n### Verdict: CLEAN`), sent.at(-1) ?? '');
 });
 
 test('nits-block true makes a NIT-only review BLOCK and record that it blocks', async (context) => {

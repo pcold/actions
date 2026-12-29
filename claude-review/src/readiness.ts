@@ -2,7 +2,7 @@ import { gh, latestReview, severityPrefix, verdictAt } from './review.ts';
 import type { LatestReview } from './review.ts';
 import { POSTER, rowsOf, threadsOf } from './staleThreads.ts';
 import type { Thread } from './staleThreads.ts';
-import { isAtCap, passesAt, READY_VERDICTS, VERDICT_CHECK } from './verdict.ts';
+import { isAtCap, passesAt, READY_VERDICTS, VERDICT_CHECK, VERDICT_STATUS } from './verdict.ts';
 
 export interface PullState {
   readonly open: boolean;
@@ -67,13 +67,16 @@ export interface DraftInput extends Pick<ReadinessInput, 'head' | 'pull' | 'chec
   readonly latest: LatestReview;
 }
 
+export function isReviewing(checks: readonly Check[]): boolean {
+  const reviews = REVIEW_CHECKS.flatMap((job) => namesOf(checks, job));
+  return checks.some(({ name, result }) => reviews.includes(name) && !isFinished(result));
+}
+
 export function returnsToDraft({ head, pull, checks, latest }: DraftInput): boolean {
   const resultOf = resultsOf(checks);
   const failed = namesOf(checks, VERDICT_CHECK).some((name) => FAILED.includes(resultOf(name)));
-  const reviews = REVIEW_CHECKS.flatMap((job) => namesOf(checks, job));
-  const reviewing = checks.some(({ name, result }) => reviews.includes(name) && !isFinished(result));
   const current = pull.open && !pull.draft && pull.head === head;
-  return current && failed && !reviewing && isAtCap(latest) && !passesAt(latest, head);
+  return current && failed && !isReviewing(checks) && isAtCap(latest) && !passesAt(latest, head);
 }
 
 export function judgeReadiness(input: ReadinessInput): Readiness {
@@ -91,7 +94,8 @@ export function judgeReadiness(input: ReadinessInput): Readiness {
   const held = marker !== '' && [pull.title, pull.body].some((text) => text.toLowerCase().includes(marker));
   const unresolved = threads.filter((thread) => !thread.resolved && !isUnansweredNit(thread)).length;
   const resultOf = resultsOf(checks);
-  const gates = [...new Set([...requiredChecks, ...namesOf(checks, VERDICT_CHECK)])];
+  const verdicts = [VERDICT_CHECK, VERDICT_STATUS].flatMap((name) => namesOf(checks, name));
+  const gates = [...new Set([...requiredChecks, ...verdicts])];
   const unfinished = gates.filter((name) => !isFinished(resultOf(name)));
   const blockers = [
     ...(held ? [`Its title or description contains ${holdMarker}.`] : []),
@@ -153,7 +157,7 @@ const EACH_CHECK = `.data.repository.object.statusCheckRollup.contexts.nodes[]? 
   name: (.name // .context), id: (.databaseId // ${STATUS_ID}), result: (.conclusion // .state // .status)
 } | tojson`;
 
-function checksAt(head: string): readonly Check[] {
+export function checksAt(head: string): readonly Check[] {
   return rowsOf<Check>(CHECKS, EACH_CHECK, '-f', `head=${head}`);
 }
 

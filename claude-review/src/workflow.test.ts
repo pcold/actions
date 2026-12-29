@@ -149,15 +149,44 @@ test('the resolver runs the action from its own commit, never checks out the pul
   });
 });
 
-test('the verdict is judged after every review, even a skipped or cancelled one, by a job that may only read', () => {
+test('the verdict is judged after every review, even a skipped or cancelled one, by a job that may comment', () => {
   assert.deepEqual([verdict.needs, verdict.if, verdict.concurrency], ['review', 'always()', undefined]);
   assert.equal(verdict['continue-on-error'], undefined);
-  assert.deepEqual(verdict.permissions, { contents: 'read', 'pull-requests': 'read' });
+  assert.deepEqual(verdict.permissions, { contents: 'read', 'pull-requests': 'write' });
   assert.deepEqual(stepsOf(verdict), {
     checkouts: [OWN_CHECKOUT],
     node: [{ 'node-version': '24', 'package-manager-cache': false }],
     rest: [{ env: PULL_REQUEST, run: 'node .claude-review-action/claude-review/src/judge.ts' }],
   });
+});
+
+const reviewStatus = readYaml('../../.github/workflows/review-status.yml');
+const { 'review-status': mirror } = reviewStatus.jobs;
+
+test('the status is set by one job, which may write statuses and nothing else, and never checks out the pull', () => {
+  assert.deepEqual([Object.keys(reviewStatus.jobs), mirror.name], [['review-status'], 'Review status']);
+  assert.deepEqual([reviewStatus.permissions, mirror.concurrency], [{}, undefined]);
+  assert.deepEqual(reviewStatus.on.workflow_call.inputs, { starting: { type: 'boolean', default: false } });
+  const read = { contents: 'read', 'pull-requests': 'read', checks: 'read' };
+  assert.deepEqual(mirror.permissions, { ...read, statuses: 'write' });
+  assert.match(mirror.if, /^always\(\) && github\.event\.pull_request\.head\.repo\.full_name == github\.repository$/);
+  assert.deepEqual(stepsOf(mirror), {
+    checkouts: [OWN_CHECKOUT],
+    node: [{ 'node-version': '24', 'package-manager-cache': false }],
+    rest: [
+      {
+        env: { ...PULL_REQUEST, INPUTS: '${{ toJSON(inputs) }}' },
+        run: 'node .claude-review-action/claude-review/src/mirror.ts',
+      },
+    ],
+  });
+});
+
+test('this repository turns the status pending beside the review, and sets the result after both', () => {
+  const { jobs } = readYaml('../../.github/workflows/self-review.yml');
+  const { 'review-status-start': start, 'review-status': end } = jobs;
+  assert.deepEqual([start.needs, start.if, start.with], [undefined, undefined, { starting: true }]);
+  assert.deepEqual([end.needs, end.if, end.with], [['review-status-start', 'review'], 'always()', undefined]);
 });
 
 const markReady = readYaml('../../.github/workflows/mark-ready.yml');
@@ -203,7 +232,7 @@ test('the marker runs only for a pull request of this repository whose caller di
 
 test('this repository marks a draft ready after its threads are resolved, even if no review ran', () => {
   const { needs, if: condition } = readYaml('../../.github/workflows/self-review.yml').jobs['mark-ready'];
-  assert.deepEqual([needs, condition], [['review', 'resolve-threads'], '${{ !cancelled() }}']);
+  assert.deepEqual([needs, condition], [['review', 'review-status', 'resolve-threads'], '${{ !cancelled() }}']);
 });
 
 interface Trigger {
@@ -305,7 +334,9 @@ test('this repository reviews each pull request with its own code, and only on p
   assert.deepEqual(Object.keys(on), ['pull_request']);
   assert.deepEqual(permissions, {});
   const called: Record<string, readonly [file: string, job: any]> = {
+    'review-status-start': ['review-status.yml', mirror],
     review: ['claude-review.yml', review],
+    'review-status': ['review-status.yml', mirror],
     'head-review': ['review-at-head.yml', gate],
     'resolve-threads': ['resolve-stale-threads.yml', resolver],
     'mark-ready': ['mark-ready.yml', marker],

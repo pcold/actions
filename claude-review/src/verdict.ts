@@ -5,11 +5,13 @@ import type { Thread } from './staleThreads.ts';
 import { REVIEW_CAP } from './turn.ts';
 
 export const VERDICT_CHECK = 'Review verdict';
+export const VERDICT_STATUS = 'review/verdict';
 export const READY_VERDICTS = ['CLEAN', 'PROCEED WITH JUSTIFICATIONS'];
 
 export interface VerdictInput {
   readonly head: string;
   readonly currentHead: string;
+  readonly requested: boolean;
   readonly latest: LatestReview;
   readonly readThreads: () => readonly Thread[];
 }
@@ -49,10 +51,13 @@ function stateOf({ last, verdict }: LatestReview, head: string): string {
     : `The review verdict is ${verdict} at ${head}.`;
 }
 
-export function judgeVerdict({ head, currentHead, latest, readThreads }: VerdictInput): VerdictResult {
+export function judgeVerdict({ head, currentHead, requested, latest, readThreads }: VerdictInput): VerdictResult {
   if (currentHead !== head) {
     const message = `The head is now ${currentHead}, not ${head}. The run for ${currentHead} judges it.`;
     return { passes: false, message };
+  }
+  if (requested) {
+    return { passes: false, message: `The re-review label is on, so the verdict at ${head} waits for a new review.` };
   }
   const state = stateOf(latest, head);
   if (passesAt(latest, head)) {

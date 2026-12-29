@@ -59,6 +59,10 @@ const STAYS: Record<string, readonly [change: Partial<ReadinessInput>, reason: R
     { checks: [green, { ...verdictCheck, result: 'FAILURE' }] },
     /"review \/ Review verdict" did not pass: FAILURE/,
   ],
+  'a red verdict status': [
+    { checks: [green, { name: 'review/verdict', id: 0, result: 'FAILURE' }] },
+    /"review\/verdict" did not pass: FAILURE/,
+  ],
   'a red verdict check without a caller': [
     { checks: [green, { ...verdictCheck, name: 'Review verdict', result: 'FAILURE' }] },
     /"Review verdict" did not pass: FAILURE/,
@@ -102,6 +106,7 @@ test('it waits only for a required check or a verdict check that has not finishe
     [green, { ...green, id: 3, result: 'QUEUED' }],
     [green, { ...green, id: 0, result: 'PENDING' }],
     [green, { ...verdictCheck, result: 'IN_PROGRESS' }],
+    [green, verdictCheck, { name: 'review/verdict', id: 0, result: 'PENDING' }],
   ];
   for (const checks of unfinished) {
     assert.equal(judgeReadiness({ ...passing, checks }).action, 'wait');
