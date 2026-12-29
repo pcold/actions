@@ -291,8 +291,9 @@ function groupOf(job: any, trigger: Trigger, decided?: Decided): string {
   );
 }
 
-test('opening, reopening, a push or the label asks for a decision, and decisions wait for each other', () => {
-  assert.equal(decide.concurrency['cancel-in-progress'], false);
+test('opening, reopening, a push or the label asks for a decision, and no decision drops another', () => {
+  const { group: _group, ...rules } = decide.concurrency;
+  assert.deepEqual(rules, { 'cancel-in-progress': false, queue: 'max' });
   for (const { decided, ...trigger } of TRIGGERS) {
     const name = JSON.stringify(trigger);
     assert.equal(evaluate(decide.if, trigger), decided, name);

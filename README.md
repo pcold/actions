@@ -78,13 +78,14 @@ When a pull request is opened, reopened, or pushed to, a first job named `Decide
 
 The diff counts as unchanged after a rebase that keeps it as it was, and after a push that only merges the base branch. In such a merge, the conflicting lines of each file must all come from one side, and the rest must be what git merges by itself. Any other edit in the merge counts as a change.
 
-The `re-review` label skips these rules and always starts a review. A push while the label is still on does so too. Such a review counts toward the two. The workflow skips a pull request that Dependabot wrote unless someone adds the label, because GitHub gives Dependabot's own runs no Actions secrets.
+The `re-review` label skips these rules and starts a review. A push while the label is still on does so too. Such a review counts toward the two. The workflow skips a pull request that Dependabot wrote unless someone adds the label, because GitHub gives Dependabot's own runs no Actions secrets.
 
 - A push starts a review only if `types` has `synchronize`.
 - A review that fails or is cancelled does not count.
 - A record from before the workflow counted reviews counts as one review. It counts as a review with a `DEFECT` unless it says that no finding blocks.
-- A new review cancels the one in progress on the same pull request. A push that starts no review cancels nothing. Decisions on the same pull request wait for each other, so an older run does not cancel the review of a newer head.
-- After every review, the workflow removes the `re-review` label, whether the review finished, failed, or was cancelled. You can then add the label again.
+- Runs for the same head commit wait for each other. If you add `re-review` during a review of that commit, the new review starts after the one in progress, and both count.
+- A new review cancels the one in progress for an earlier head. A push that starts no review cancels nothing. Decisions on the same pull request wait for each other. A run whose head is no longer the current one starts no review, even with the label, so it does not cancel the review of a newer head.
+- After a run that started with the `re-review` label on, the workflow removes the label, whether the review finished, failed, was cancelled, or did not start because the head had changed. You can then add the label again. If a review started without the label and you add it meanwhile, it stays on for the run that it starts. That needs `labeled` in `types`.
 - The log of `Decide` gives the reason for each decision. If that job fails, `Claude review` fails too.
 
 #### Check name
@@ -104,7 +105,8 @@ After every review, even a skipped, failed, or cancelled one, a last job named `
 - **Every push needs a verdict of its own, except a verified merge of the base branch.** After any other push that starts no review, the check fails until someone adds `re-review`, even if the last verdict is `CLEAN`. A change of the base branch does not reset the verdict of a reviewed head. Require [`head-review / Review at head`](#require-a-review-at-the-head) too if that matters to you.
 - **Reaching the limit of two reviews does not make the check pass.** If the last verdict is then `BLOCK`, or for an older head and not carried to this one, the check fails, and says that no push starts another review. [`mark-ready.yml`](#mark-a-draft-ready) also returns the pull request to draft. The `verdict` job cannot, because GitHub asks for `contents: write` to do so, and callers of this workflow do not grant it.
 - **The failure names the open `DEFECT` threads.** It leaves out the threads that [`resolve-stale-threads.yml`](#resolve-stale-threads) would resolve. A fixed `DEFECT` stays in the list if someone replied to it, or if another finding in its file still stands. It cannot list a `DEFECT` on a line outside the diff, because that is an ordinary comment.
-- **A new review clears the verdict.** If it does not finish, the check fails. The check also fails if another event, such as `edited`, runs it while the `re-review` label is on. GitHub reports this check only after the review, so an earlier pass at the same head stays until then. The status `review/verdict` turns pending at once instead.
+- **An event that starts no review waits for the review of its head.** An edit right after a push queues behind the run for that push, then reads the newest verdict. It does not fail because the review has not finished yet.
+- **A new review clears the verdict.** If it does not finish, the check fails. The check also fails if a run reaches it while the `re-review` label is on. GitHub reports this check only after the review, so an earlier pass at the same head stays until then. The status `review/verdict` turns pending at once instead.
 - **A stale verdict says so.** After a push that starts no review and carries no verdict, the job changes the heading of the summary comment to `STALE (reviewed <old>, head is <new>)` and collapses the rest.
 - **A Dependabot pull request fails** until someone adds `re-review`.
 - **A failure also fails the `review` job of your workflow.** A job with `needs: review` is then skipped, unless its `if` has a function such as `!cancelled()`. If you call `resolve-stale-threads.yml`, add the `if` line from [Optional checks](#optional-checks). Without it, stale threads stay open until a verdict passes.

@@ -1,6 +1,6 @@
 import { appendFileSync } from 'node:fs';
 
-import { lastCompletedReview } from './review.ts';
+import { lastCompletedReview, pullTips } from './review.ts';
 import { required } from './signIn.ts';
 import { changedSince, decideTurn } from './turn.ts';
 
@@ -11,6 +11,7 @@ const { decision, reason } = decideTurn({
   forced: required(process.env, 'FORCED') === 'true',
   reopened: required(process.env, 'EVENT_ACTION') === 'reopened',
   head,
+  currentHead: pullTips(pull).head,
   readLastReview: () => lastCompletedReview(pull),
   changedSince: (last) => changedSince(last, base, head, process.cwd()),
 });
