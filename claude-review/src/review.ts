@@ -161,7 +161,13 @@ export function reviewOptions(environment: NodeJS.ProcessEnv, model: string): Op
 const SUMMARY_MARKER = '<!-- claude-review -->';
 // GitHub's editor saves CRLF.
 const RECORD =
-  /^<!-- claude-review -->\r?\n<!-- claude-review-head: ([0-9a-f]{40}) ([0-9a-f]{40}) ([\w+/=]+)(?: ([01]))? -->\r?\n/;
+  /^<!-- claude-review -->\r?\n<!-- claude-review-head: ([0-9a-f]{40}) ([0-9a-f]{40}) ([\w+/=]+)(?: ([01]))? -->\r?\n(?:<!-- claude-review-history: (\d+) ([01]) ([0-9a-f]*) -->\r?\n)?/;
+
+export interface ReviewHistory {
+  readonly reviews: number;
+  readonly defect: boolean;
+  readonly patch: string;
+}
 
 export interface CompletedReview {
   readonly head: string;
@@ -170,6 +176,11 @@ export interface CompletedReview {
   readonly standingPaths: readonly string[];
   /** True when the review has a finding that blocks the head-review gate. Missing on a record from before this field. */
   readonly blocking?: boolean;
+  readonly history?: ReviewHistory;
+}
+
+export function historyOf({ history, blocking = true }: CompletedReview): ReviewHistory {
+  return history ?? { reviews: 1, defect: blocking, patch: '' };
 }
 
 export function gh(path: string, flags: readonly string[], payload?: object): string {
@@ -214,15 +225,18 @@ function findSummary(pull: string): Summary | undefined {
 }
 
 /** In base64, so that no path can close the comment or show a PR watcher a verdict. */
-function recordOf({ head, forkPoint, standingPaths, blocking }: CompletedReview): string {
+function recordOf({ head, forkPoint, standingPaths, blocking, history }: CompletedReview): string {
   const encoded = Buffer.from(JSON.stringify(standingPaths)).toString('base64');
   const flag = blocking === undefined ? '' : ` ${blocking ? 1 : 0}`;
-  return `<!-- claude-review-head: ${head} ${forkPoint} ${encoded}${flag} -->`;
+  const record = `<!-- claude-review-head: ${head} ${forkPoint} ${encoded}${flag} -->`;
+  return history
+    ? `${record}\n<!-- claude-review-history: ${history.reviews} ${history.defect ? 1 : 0} ${history.patch} -->`
+    : record;
 }
 
 /** Never throws: anyone who may edit the comment can break its record, and every review reads it. */
 function recordIn(summary: Summary | undefined): CompletedReview | undefined {
-  const [, head, forkPoint, encoded, flag] = RECORD.exec(summary?.body ?? '') ?? [];
+  const [, head, forkPoint, encoded, flag, reviews, defect, patch = ''] = RECORD.exec(summary?.body ?? '') ?? [];
   if (!head || !forkPoint || !encoded) {
     return undefined;
   }
@@ -232,9 +246,13 @@ function recordIn(summary: Summary | undefined): CompletedReview | undefined {
     if (!valid) {
       return undefined;
     }
-    return flag === undefined
-      ? { head, forkPoint, standingPaths: paths }
-      : { head, forkPoint, standingPaths: paths, blocking: flag === '1' };
+    return {
+      head,
+      forkPoint,
+      standingPaths: paths,
+      ...(flag !== undefined && { blocking: flag === '1' }),
+      ...(reviews !== undefined && { history: { reviews: Number(reviews), defect: defect === '1', patch } }),
+    };
   } catch {
     return undefined;
   }

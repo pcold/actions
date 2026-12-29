@@ -5,8 +5,11 @@ import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
 import {
+  annotation,
   composeSummary,
   findingsBlock,
+  historyOf,
+  lastCompletedReview,
   nitsBlockFrom,
   postFinding,
   prepareFindings,
@@ -17,6 +20,7 @@ import {
 import type { CompletedReview, Outcome } from './review.ts';
 import { forkPointOf, highRiskReasons, riskRulesFrom } from './risk.ts';
 import { PAYERS, required, signInFrom, withInputs, writeIdentityToken } from './signIn.ts';
+import { patchOf } from './turn.ts';
 
 const environment = withInputs(process.env);
 const signIn = signInFrom(environment);
@@ -60,7 +64,17 @@ async function review(): Promise<Outcome> {
   return result.structured_output as Outcome;
 }
 
+function patchOrNone(): string {
+  try {
+    return patchOf(base, head, process.cwd());
+  } catch (error) {
+    console.log(annotation('warning', 'No patch ID recorded', String(error)));
+    return '';
+  }
+}
+
 const pull = required(environment, 'PR_NUMBER');
+const earlier = lastCompletedReview(pull);
 // Clears the last verdict: a PR watcher wakes only when the verdict changes, and this run may be cancelled.
 upsertSummary(pull, `**Review running** at \`${head.slice(0, 7)}\``);
 let summary: string;
@@ -80,6 +94,11 @@ try {
     forkPoint: forkPointOf(base, head, process.cwd()),
     standingPaths: [...standing],
     blocking: findingsBlock(findings, nitsBlock),
+    history: {
+      reviews: (earlier ? historyOf(earlier).reviews : 0) + 1,
+      defect: findings.some(({ severity }) => severity === 'DEFECT'),
+      patch: patchOrNone(),
+    },
   };
 } catch (error) {
   const reason = abortController.signal.aborted ? `it ran past ${minutes} minutes` : String(error);

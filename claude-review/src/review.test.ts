@@ -5,7 +5,7 @@ import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 
-import { recordLine } from './fixtures.ts';
+import { historyLine, recordLine } from './fixtures.ts';
 import {
   composeSummary,
   findingsBlock,
@@ -310,6 +310,19 @@ test('a record may say whether the review has blocking findings', (context) => {
   assert.deepEqual(bodies(written), [
     `<!-- claude-review -->\n<!-- claude-review-head: ${HEAD} ${FORK} WyJzcmMvYS50cyJd 0 -->\nNew.`,
   ]);
+});
+
+test('the history of a completed review is written under its record and read back, however the line ends', (context) => {
+  const history = { reviews: 2, defect: true, patch: 'c'.repeat(40) };
+  const written = fakeGh(context, {});
+  upsertSummary('7', 'New.', { ...COMPLETED, blocking: true, history });
+  const [body = ''] = bodies(written);
+  const line = historyLine(history.reviews, history.defect, history.patch);
+  assert.equal(body, `<!-- claude-review -->\n${BLOCKING_RECORD}\n${line}\nNew.`);
+  for (const read of [body, body.replaceAll('\n', '\r\n')]) {
+    fakeGh(context, { comments: [{ ...summary, body: read }] });
+    assert.deepEqual(lastCompletedReview('7'), { ...COMPLETED, blocking: true, history });
+  }
 });
 
 test('no standing path can close the record or show a verdict, and each is read back whole', (context) => {

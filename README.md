@@ -29,14 +29,14 @@ These guards do not cover four cases:
 
 ### Add it to a repository
 
-Call the reusable workflow. It checks out the pull request, sets up Node, runs the action, and handles the `re-review` label.
+Call the reusable workflow. It decides whether the pull request needs a review, checks it out, sets up Node, runs the action, and handles the `re-review` label.
 
 ```yaml
 name: Claude review
 
 on:
   pull_request:
-    types: [opened, reopened, labeled]
+    types: [opened, reopened, labeled, synchronize]
 
 jobs:
   review:
@@ -69,16 +69,30 @@ The workflow takes every input in [Inputs](#inputs) except `claude-code-oauth-to
 
 #### When it reviews
 
-- **A pull request is opened or reopened.** The workflow skips a pull request that Dependabot wrote, because GitHub gives that run no Actions secrets.
-- **Someone adds the `re-review` label.** This also works on a pull request that Dependabot wrote.
+When a pull request is opened, reopened, or pushed to, a first job named `Decide` reads the pull request's own review record and applies these rules in order:
 
-A push does not start a review. A new review cancels the one in progress on the same pull request. After every run, the workflow removes the `re-review` label, whether the review finished, failed, or was cancelled. You can then add the label again.
+1. If no review has completed, it starts the first one.
+2. If two reviews have completed, it starts no more.
+3. If the last review found no `DEFECT`, it starts none.
+4. If the diff changed since that review, it starts the second one. Otherwise, it starts none.
+
+The diff counts as unchanged after a rebase that keeps it as it was, and after a push that only merges the base branch. In such a merge, the conflicting lines of each file must all come from one side, and the rest must be what git merges by itself. Any other edit in the merge counts as a change.
+
+The `re-review` label skips these rules and always starts a review. A push while the label is still on does so too. Such a review counts toward the two. The workflow skips a pull request that Dependabot wrote unless someone adds the label, because GitHub gives Dependabot's own runs no Actions secrets.
+
+- A push starts a review only if `types` has `synchronize`.
+- A review that fails or is cancelled does not count.
+- A record from before the workflow counted reviews counts as one review. It counts as a review with a `DEFECT` unless it says that no finding blocks.
+- A new review cancels the one in progress on the same pull request. A push that starts no review cancels nothing. Decisions on the same pull request wait for each other, so an older run does not cancel the review of a newer head.
+- After every review, the workflow removes the `re-review` label, whether the review finished, failed, or was cancelled. You can then add the label again.
+- The log of `Decide` gives the reason for each decision. If that job fails, `Claude review` fails too.
 
 #### Check name
 
 The check is named `review / Claude review`. The first part is the ID of the job in your workflow, `review` in the example. The second part never changes. Before you require the check, note these points:
 
-- A push leaves the new head without the check. The pull request cannot merge until someone adds `re-review`. This changes if you add `synchronize` to `types`: a push then reports the check as skipped, and GitHub counts a skipped check as passed. In that case, require [`head-review / Review at head`](#require-a-review-at-the-head) instead.
+- With `synchronize` or `edited` in `types`, a push or an edit that starts no review reports the check as skipped, and GitHub counts a skipped check as passed. Require [`head-review / Review at head`](#require-a-review-at-the-head) instead, and set `high-risk-changed-files` to `1` there to hold every pull request. Without `synchronize`, a push leaves the new head without the check, and the pull request cannot merge until someone adds `re-review`.
+- If a pull request is reopened at a head that the last review does not cover, and the rules start no review, the check fails until someone adds `re-review`. With `synchronize` or `edited` in `types`, a later push or edit can still replace that failure with a skipped check.
 - Keep the `if` line from the example. GitHub counts a skipped check as passed. Without that line, any other label reports `review / Claude review` as skipped on a head that nobody reviewed. With it, that label reports a skipped check named only `review`.
 - The check passes when the review finishes, even if the verdict is `BLOCK`.
 - The skipped review of a new Dependabot pull request counts as passed.
@@ -175,13 +189,13 @@ jobs:
 `review-at-head.yml` fails a high-risk pull request until a completed review covers its current head commit. A pull request that is not high-risk passes. Require `head-review / Review at head`.
 
 - **Set the same rules as the review.** The workflow takes `high-risk-paths`, `high-risk-content`, `high-risk-changed-files`, and `high-risk-changed-lines`, with the same defaults. If you set one of them for the review, set the same value here.
-- **Keep `synchronize` and `edited` in `types`.** They run the check after a push and after a change of the base branch. Neither one starts a review.
+- **Keep `synchronize` and `edited` in `types`.** They run the check after a push and after a change of the base branch. `edited` never starts a review. `synchronize` starts one only under [the rules above](#when-it-reviews).
 - **Keep `if: always()`.** The check must also run when the review failed, was skipped, or was cancelled. Without that line, those runs do not report the required check, and the pull request cannot merge.
 
-After a push to a high-risk pull request, the check fails. Add the `re-review` label. The check passes when the new review finishes with no blocking findings. These cases are less obvious:
+After a push to a high-risk pull request, the check fails until a review covers the new head. If the push starts no review, add the `re-review` label. The check passes when the new review finishes with no blocking findings. These cases are less obvious:
 
 - A completed review whose only findings are NITs passes the check. A `DEFECT` or `NEEDS JUSTIFICATION` fails it. That is a change from earlier versions, where the check ignored the verdict. A `NIT` fails it only when the review ran with `nits-block: true`.
-- To clear a `DEFECT`, fix it, push, and add `re-review`. To clear a `NEEDS JUSTIFICATION`, put the justification in the pull request description, then add `re-review`. The review reads the description. A reply in the thread is not enough on its own.
+- To clear a `DEFECT`, fix it and push. If two reviews are already done, add `re-review` too. To clear a `NEEDS JUSTIFICATION`, put the justification in the pull request description, then add `re-review`. The review reads the description. A reply in the thread is not enough on its own.
 - A later review that does not finish leaves an earlier completed review of the same head valid.
 - A change of the base branch fails the check if it changes where the pull request forked from its base.
 - A high-risk pull request that Dependabot wrote is held too. Add `re-review` to review it.
@@ -305,7 +319,7 @@ Keep the job's `timeout-minutes` above the action's, so that the action can repo
 
 ### What it leaves
 
-- **A summary comment.** It reads "Review running" during the review, then shows the verdict, the count for each severity, and a `Review auth:` line that names who paid. The job log has the same line. Each later run edits the same comment. A hidden line in it records the last completed review for the [optional checks](#optional-checks). If the review stops early, the comment says "Review incomplete" and gives the reason.
+- **A summary comment.** It reads "Review running" during the review, then shows the verdict, the count for each severity, and a `Review auth:` line that names who paid. The job log has the same line. Each later run edits the same comment. Two hidden lines in it are the review record. The first describes the last completed review, for the [optional checks](#optional-checks). The second holds the number of completed reviews, whether the last one found a `DEFECT`, and the patch ID of its diff, for [the decision to review](#when-it-reviews). Deleting the comment resets the count. If the review stops early, the comment says "Review incomplete" and gives the reason.
 - **A comment for each new finding.** The comment is on the finding's line. If the diff does not contain that line, the finding becomes an ordinary pull request comment. A `NIT` comment starts with its category tag, such as `[style]`. The review keeps at most 3 new NITs. An earlier NIT that still stands is kept as well.
 - **`$RUNNER_TEMP/claude-review-messages.json`.** This file is a JSON array of the messages from the agent's run. The action writes it last, after the final summary, for both finished and incomplete reviews. Each finding in the structured output has a `category`. A NIT's category is one of `naming`, `style`, `docs`, `tests`, `clarity`, or `other`. An incomplete review fails the step, so a later step that reads the file needs `if: always()`. The file is missing if the action stops before the review starts, if the job is cancelled, or if the final summary cannot be posted.
 
@@ -317,7 +331,7 @@ The reusable workflow takes care of the checkout, Node, and the tools.
 - **Permissions.** Both paths need `contents: read` for the checkout and `pull-requests: write` for the comments. The `api` path also needs `id-token: write`.
 - **Checkout.** Check out the pull request's head commit at the workspace root, with `fetch-depth: 0` and `persist-credentials: false`. The action compares the head with the base commit, and the agent can read any credential that the checkout leaves on disk.
 - **Node.** Use Node 22.18 or later, with `npm`.
-- **Tools.** The runner needs `bash`, `git`, `gh`, and `jq`.
+- **Tools.** The runner needs `bash`, `git`, `gh`, and `jq`. With `git` before 2.39, the review logs a warning and records no patch ID, so a rebase counts as a change of the diff.
 - **Secrets.** GitHub passes no Actions secrets to a `pull_request` run from a fork or from Dependabot. On `sub`, the action fails in those runs because its token is empty.
 
 ### What it refuses to run beside
