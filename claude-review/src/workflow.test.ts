@@ -6,7 +6,7 @@ import { delimiter, join } from 'node:path';
 import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 
-import { readYaml } from './fixtures.ts';
+import { historyLine, readYaml, recordLine, runWithoutPackages } from './fixtures.ts';
 import { VERDICT_CHECK } from './verdict.ts';
 
 const GITHUB_DIRECTORY = join(import.meta.dirname, '../../.github');
@@ -249,6 +249,7 @@ interface Trigger {
   readonly author?: string;
   readonly label?: string;
   readonly from?: string;
+  readonly sha?: string;
 }
 
 interface Decided {
@@ -260,10 +261,10 @@ interface Decided {
 /** These operators mean the same in JavaScript, except that GitHub's `==` ignores case. */
 function evaluate(
   expression: string,
-  { action, author = 'someone', label, from = 'o/r' }: Trigger,
+  { action, author = 'someone', label, from = 'o/r', sha = 'b'.repeat(40) }: Trigger,
   { result, decision = '', cancelled = false }: Decided = { result: 'success' },
 ): unknown {
-  const pull = { number: 7, user: { login: author }, head: { repo: { full_name: from } } };
+  const pull = { number: 7, user: { login: author }, head: { sha, repo: { full_name: from } } };
   const event = { action, pull_request: pull, label: label && { name: label } };
   const needs = { decide: { result, outputs: { decision } } };
   const github = { event, repository: 'o/r', run_id: 42 };
@@ -290,8 +291,9 @@ function groupOf(job: any, trigger: Trigger, decided?: Decided): string {
   );
 }
 
-test('opening, reopening, a push or the label asks for a decision, and decisions wait for each other', () => {
-  assert.equal(decide.concurrency['cancel-in-progress'], false);
+test('opening, reopening, a push or the label asks for a decision, and no decision drops another', () => {
+  const { group: _group, ...rules } = decide.concurrency;
+  assert.deepEqual(rules, { 'cancel-in-progress': false, queue: 'max' });
   for (const { decided, ...trigger } of TRIGGERS) {
     const name = JSON.stringify(trigger);
     assert.equal(evaluate(decide.if, trigger), decided, name);
@@ -299,11 +301,54 @@ test('opening, reopening, a push or the label asks for a decision, and decisions
   }
 });
 
+test('runs for one head wait for each other, none is dropped, and a run for another head waits for none', () => {
+  const { group: _group, ...rules } = workflow.concurrency;
+  assert.deepEqual(rules, { queue: 'max' });
+  for (const trigger of TRIGGERS) {
+    assert.equal(groupOf(workflow, trigger), `claude-review-run-7-${'b'.repeat(40)}`, JSON.stringify(trigger));
+  }
+  const push = { action: 'synchronize', sha: 'a'.repeat(40) };
+  assert.equal(groupOf(workflow, push), `claude-review-run-7-${push.sha}`);
+});
+
+const reviewCondition = /^\$\{\{(.*)\}\}$/s.exec(review.if)?.[1]?.trim() ?? '';
+
+test('a run that skips the review passes on a CLEAN at the head, and fails on a BLOCK or on none', (context) => {
+  const edit = { action: 'edited' };
+  assert.equal(evaluate(decide.if, edit), false);
+  assert.equal(evaluate(reviewCondition, edit, { result: 'skipped' }), false);
+  assert.equal(verdict.if, 'always()');
+  const [head, earlier] = ['b'.repeat(40), 'a'.repeat(40)];
+  const judged = (verdictText: string, at: string): number | null => {
+    const blocks = verdictText === 'BLOCK';
+    const record = `${recordLine(at, earlier, [], blocks)}\n${historyLine(1, blocks, '')}`;
+    const body = `<!-- claude-review -->\n${record}\n**Verdict: ${verdictText}** at \`${at.slice(0, 7)}\``;
+    return runWithoutPackages(context, 'judge.ts', {
+      gh: `case "$*" in
+  *reviewThreads*) ;;
+  'api repos/o/r/pulls/7 '*) jq -r "\${@: -1}" pull ;;
+  'api repos/o/r/issues/7/comments'*) jq -r "\${@: -1}" comments ;;
+  'api repos/o/r/issues/comments/1 --method PATCH --input -') cat > /dev/null ;;
+  *) exit 1 ;;
+esac
+`,
+      files: {
+        pull: { base: { sha: earlier, ref: 'main' }, head: { sha: head }, labels: [] },
+        comments: [{ id: 1, user: { login: 'github-actions[bot]' }, body }],
+      },
+      environment: { HEAD_SHA: head, CHECKOUT: 'pull-request' },
+    }).status;
+  };
+  assert.equal(judged('CLEAN', head), 0);
+  assert.equal(judged('BLOCK', head), 1);
+  assert.equal(judged('BLOCK', earlier), 1);
+  assert.equal(judged('CLEAN', earlier), 1);
+});
+
 test('only a decision to review cancels a review, and a failed or held one fails the check', () => {
   assert.deepEqual([review.needs, review.concurrency['cancel-in-progress']], ['decide', true]);
   const [first] = steps;
   assert.match(first.run, /\nexit 1\n$/);
-  const condition = /^\$\{\{(.*)\}\}$/s.exec(review.if)?.[1]?.trim() ?? '';
   const push = { action: 'synchronize' };
   const cases: readonly (Decided & { readonly runs: boolean; readonly fails?: boolean })[] = [
     { result: 'success', decision: 'review', runs: true, fails: false },
@@ -316,7 +361,7 @@ test('only a decision to review cancels a review, and a failed or held one fails
   ];
   for (const { runs, fails, ...decided } of cases) {
     const name = JSON.stringify(decided);
-    assert.equal(evaluate(condition, push, decided), runs, name);
+    assert.equal(evaluate(reviewCondition, push, decided), runs, name);
     if (fails !== undefined) {
       assert.equal(evaluate(first.if, push, decided), fails, name);
     }
@@ -424,8 +469,8 @@ if [ -s failure ]; then cat failure >&2; exit 1; fi
   return { status, output: stdout + stderr, calls: readFileSync(join(directory, 'calls'), 'utf8') };
 }
 
-test('the label comes off after every run, even a failed or cancelled one', (context) => {
-  assert.equal(labelStep.if, 'always()');
+test('the label comes off after every run that it forced, even a failed or cancelled one', (context) => {
+  assert.equal(labelStep.if, "always() && contains(github.event.pull_request.labels.*.name, 're-review')");
   const { status, output, calls } = removeLabel(context);
   assert.equal(status, 0, output);
   assert.equal(calls, 'api --method DELETE repos/o/r/issues/7/labels/re-review --silent\n');

@@ -10,6 +10,7 @@ export interface TurnInput {
   readonly forced: boolean;
   readonly reopened: boolean;
   readonly head: string;
+  readonly currentHead: string;
   readonly readLastReview: () => CompletedReview | undefined;
   readonly changedSince: (last: CompletedReview) => boolean;
 }
@@ -19,7 +20,11 @@ export interface Turn {
   readonly reason: string;
 }
 
-export function decideTurn({ forced, reopened, head, readLastReview, changedSince }: TurnInput): Turn {
+export function decideTurn(input: TurnInput): Turn {
+  const { forced, reopened, head, currentHead, readLastReview, changedSince } = input;
+  if (currentHead !== head) {
+    return { decision: 'hold', reason: `the head is now ${currentHead}, not ${head}` };
+  }
   if (forced) {
     return { decision: 'review', reason: 'the re-review label forces it' };
   }
