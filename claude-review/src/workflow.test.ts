@@ -55,7 +55,7 @@ test('the gate and the resolver are workflows of one job each, whose checks keep
   assert.deepEqual([resolver.name, resolver.strategy], ['Resolve stale threads', undefined]);
 });
 
-test('the gate may only read, and only the resolver may write contents', () => {
+test('the gate may only read, and the resolver may write contents and pull requests', () => {
   assert.deepEqual([atHead.permissions, staleThreads.permissions], [{}, {}]);
   assert.deepEqual(gate.permissions, { contents: 'read', 'pull-requests': 'read' });
   assert.deepEqual(resolver.permissions, { contents: 'write', 'pull-requests': 'write' });

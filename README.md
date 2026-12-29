@@ -218,11 +218,11 @@ It resolves nothing if no completed review covers the head, or if the pull reque
 - **Set `required-checks` if you use classic branch protection or have no rulesets.** The workflow reads only rulesets. If it finds no required check, it leaves the draft alone.
 - **Set `required-checks` if you use `draft-task`.** The full check never reports on a draft, so name the draft check, such as `gradle / gradle check (draft)`. GitHub also starts no workflow when this workflow marks a draft ready, so the full task then waits for the next push.
 - **Never make `mark-ready / Mark ready` a required check.** It would wait for itself.
-- **After you resolve a thread or remove the marker by hand,** edit the pull request or add `re-review`. GitHub starts no workflow when a thread is resolved.
+- **After you resolve a thread, or run a failed check of another workflow again,** edit the pull request or add `re-review`. Neither one starts this workflow.
 - **A new base branch does not reset the verdict.** Require `head-review / Review at head` to hold a pull request whose base changed.
 - **To return a pull request to draft,** add the marker too, or the next run marks it ready again.
 
-The job reads the pull request again just before it marks it ready, and stops if the head moved. It skips a pull request from a fork, whose token is read-only. If a gate does not pass, the job passes and a notice gives the reasons.
+The job reads the pull request again just before it marks it ready, and leaves it alone if the head or the base branch changed. It skips a pull request from a fork, whose token is read-only. If a gate does not pass, the job passes and a notice gives the reasons.
 
 ### Use the action without the workflow
 

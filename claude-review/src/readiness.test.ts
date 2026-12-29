@@ -16,6 +16,7 @@ const nit = { resolved: false, opening: '**NIT** [style] Rename.', authors: [BOT
 const defect = { ...nit, opening: '**DEFECT** Wrong.' };
 const passing: ReadinessInput = {
   head,
+  base: 'main',
   pull,
   holdMarker: '[hold]',
   verdict: 'CLEAN',
@@ -58,6 +59,7 @@ const STAYS: Record<string, readonly [change: Partial<ReadinessInput>, reason: R
   'a NIT that a person answered': [{ threads: [{ ...nit, authors: [BOT, 'someone'] }] }, /threads: 1\./],
   'a NIT that a deleted account answered': [{ threads: [{ ...nit, authors: [BOT, null] }] }, /threads: 1\./],
   'a moved head': [{ pull: { ...pull, head: earlier } }, /head is now a{40}/],
+  'another base branch': [{ pull: { ...pull, base: 'next' } }, /base branch is now next, not main/],
   'a marker in the title': [{ pull: { ...pull, title: '[HOLD] Add a thing' } }, /contains \[hold\]/],
   'a marker in the description': [{ pull: { ...pull, body: 'Wait.\n[hold]' } }, /contains \[hold\]/],
   'a marker of its own': [{ holdMarker: 'WIP', pull: { ...pull, title: 'wip: thing' } }, /contains WIP/],
@@ -97,8 +99,8 @@ const GH = `case "$*" in
 esac
 `;
 
-function pullAt(sha: string): object {
-  return { state: 'open', draft: true, title: 'A', body: null, head: { sha }, base: { ref: 'release/1' } };
+function pullAt(sha: string, ref = 'release/1'): object {
+  return { state: 'open', draft: true, title: 'A', body: null, head: { sha }, base: { ref } };
 }
 
 function checksOf(...nodes: readonly object[]): object {
@@ -171,6 +173,10 @@ const LEFT: Record<string, readonly [files: Record<string, unknown>, reason: Reg
   'a push lands while it waits': [
     { checks: checksOf(running, lint), nextChecks: checksOf(run, lint), pushed: pullAt(earlier) },
     /head is now a{40}/,
+  ],
+  'the base branch changes while it waits': [
+    { checks: checksOf(running, lint), nextChecks: checksOf(run, lint), pushed: pullAt(head, 'main') },
+    /base branch is now main/,
   ],
   'the last review covers an earlier head': [
     { comments: commentsOf(verdictLine('CLEAN', earlier), earlier) },

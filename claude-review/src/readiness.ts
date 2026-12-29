@@ -19,6 +19,7 @@ export interface Check {
 
 export interface ReadinessInput {
   readonly head: string;
+  readonly base: string;
   readonly pull: PullState;
   readonly holdMarker: string;
   readonly verdict: string | undefined;
@@ -41,12 +42,15 @@ function isUnansweredNit({ opening, authors }: ReadinessInput['threads'][number]
 }
 
 export function judgeReadiness(input: ReadinessInput): Readiness {
-  const { head, pull, holdMarker, verdict, threads, requiredChecks, checks } = input;
+  const { head, base, pull, holdMarker, verdict, threads, requiredChecks, checks } = input;
   if (!pull.open || !pull.draft) {
     return { action: 'leave', reasons: ['It is not an open draft.'] };
   }
   if (pull.head !== head) {
     return { action: 'leave', reasons: [`The head is now ${pull.head}, not ${head}.`] };
+  }
+  if (pull.base !== base) {
+    return { action: 'leave', reasons: [`The base branch is now ${pull.base}, not ${base}.`] };
   }
   const marker = holdMarker.toLowerCase();
   const held = marker !== '' && [pull.title, pull.body].some((text) => text.toLowerCase().includes(marker));
@@ -116,7 +120,7 @@ const EACH_CHECK = `.data.repository.object.statusCheckRollup.contexts.nodes[]? 
 
 export function readinessOf(
   pull: string,
-  settings: Pick<ReadinessInput, 'head' | 'holdMarker' | 'requiredChecks'>,
+  settings: Pick<ReadinessInput, 'head' | 'base' | 'holdMarker' | 'requiredChecks'>,
 ): Readiness {
   const checks = rowsOf<Check>(CHECKS, EACH_CHECK, '-f', `head=${settings.head}`);
   const verdict = verdictAt(pull, settings.head);

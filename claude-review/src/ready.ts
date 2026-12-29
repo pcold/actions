@@ -12,10 +12,12 @@ if (!(minutes >= 0 && minutes <= 50)) {
   throw new Error('wait-minutes must be a number from 0 to 50');
 }
 const deadline = Date.now() + minutes * 60_000;
+const { base } = pullState(pull);
 const settings = {
+  base,
   head: required(environment, 'HEAD_SHA'),
   holdMarker: environment.HOLD_MARKER ?? '',
-  requiredChecks: requiredChecksOf(environment.REQUIRED_CHECKS ?? '', pullState(pull).base),
+  requiredChecks: requiredChecksOf(environment.REQUIRED_CHECKS ?? '', base),
 };
 
 let readiness = readinessOf(pull, settings);
