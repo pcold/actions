@@ -13,6 +13,7 @@ export interface TurnInput {
   readonly currentHead: string;
   readonly readLastReview: () => CompletedReview | undefined;
   readonly changedSince: (last: CompletedReview) => boolean;
+  readonly settlesConflict: (last: CompletedReview) => boolean;
 }
 
 export interface Turn {
@@ -21,7 +22,7 @@ export interface Turn {
 }
 
 export function decideTurn(input: TurnInput): Turn {
-  const { forced, reopened, head, currentHead, readLastReview, changedSince } = input;
+  const { forced, reopened, head, currentHead, readLastReview, changedSince, settlesConflict } = input;
   if (currentHead !== head) {
     return { decision: 'hold', reason: `the head is now ${currentHead}, not ${head}` };
   }
@@ -34,7 +35,12 @@ export function decideTurn(input: TurnInput): Turn {
   }
   const decision = reopened && last.head !== head ? 'hold' : 'skip';
   const { reviews, defect } = historyOf(last);
-  if (reviews >= REVIEW_CAP) {
+  const capped = reviews >= REVIEW_CAP;
+  if ((capped || !defect) && settlesConflict(last)) {
+    const reason = `only merges of the base follow the review of ${last.head}, and one settles a conflict`;
+    return { decision: 'review', reason };
+  }
+  if (capped) {
     return { decision, reason: `${reviews} reviews are done, and the limit is ${REVIEW_CAP}` };
   }
   if (!defect) {

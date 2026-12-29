@@ -9,7 +9,7 @@ import { composeSummary } from './review.ts';
 const head = 'b'.repeat(40);
 const earlier = 'a'.repeat(40);
 const BOT = 'github-actions';
-const LIMIT = /The limit of 2 reviews is reached/;
+const LIMIT = /The limit of 2 reviews is reached, so no push starts another, except a merge that settles a conflict/;
 
 const GH = `case "$*" in
   *reviewThreads*) echo threads >> log; jq -r "\${@: -1}" threads ;;
@@ -101,7 +101,7 @@ for (const [state, [comments, reason]] of Object.entries(FAILS)) {
   });
 }
 
-test('a BLOCK or a stale verdict fails at the cap, and the message says that no push starts a review', (context) => {
+test('a BLOCK or a stale verdict fails at the cap, and the message says which push still starts a review', (context) => {
   for (const reviewed of [{ verdict: 'BLOCK' }, { verdict: 'BLOCK', at: earlier }, { at: earlier }]) {
     const { status, output } = runJudge(context, summary({ ...reviewed, reviews: 2 }));
     assert.equal(status, 1, output);

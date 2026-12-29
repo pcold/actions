@@ -225,8 +225,9 @@ function reviewText(verdict: Verdict, at: string): string {
   return composeSummary({ findings: [finding], notes: 'All read.' }, at);
 }
 
-function commentOf(verdict: Verdict, at: string, forkPoint: string): string {
-  const record = `${recordLine(at, forkPoint, [], verdict !== 'CLEAN')}\n${historyLine(1, verdict === 'BLOCK', '')}`;
+function commentOf(verdict: Verdict, at: string, forkPoint: string, reviews = 1): string {
+  const history = historyLine(reviews, verdict === 'BLOCK', '');
+  const record = `${recordLine(at, forkPoint, [], verdict !== 'CLEAN')}\n${history}`;
   return `<!-- claude-review -->\n${record}\n${reviewText(verdict, at)}`;
 }
 
@@ -299,6 +300,15 @@ test('two merge-only pushes in a row carry a passing verdict to the check, the c
       parent = head;
     }
   }
+});
+
+test('a merge-only push carries the verdict at the review cap', (context) => {
+  const pull = pullRequest(context);
+  pull.advanceBase({ 'c.txt': 'new\n' });
+  const head = pull.merge();
+  const { status, output, comment } = judge(context, pull, commentOf('CLEAN', pull.reviewed, pull.fork, 2));
+  assert.equal(status, 0, output);
+  assert.ok(comment.endsWith(carriedText('CLEAN', pull.reviewed, head, pull.reviewed)), comment);
 });
 
 test('a verdict carries across two merges that arrive together', (context) => {
