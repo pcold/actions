@@ -36,23 +36,44 @@ export interface Readiness {
 }
 
 const STATUS_ID = 0;
+const REVIEW_CHECKS = ['Decide', 'Claude review'];
 const PASSED = ['SUCCESS', 'NEUTRAL', 'SKIPPED'];
 const FAILED = ['FAILURE', 'ERROR', 'CANCELLED', 'TIMED_OUT', 'ACTION_REQUIRED', 'STALE', 'STARTUP_FAILURE'];
+
+function isFinished(result: string): boolean {
+  return [...PASSED, ...FAILED].includes(result);
+}
 
 function isUnansweredNit({ opening, authors }: ReadinessInput['threads'][number]): boolean {
   return opening.startsWith(severityPrefix('NIT')) && authors.every((author) => author === POSTER);
 }
 
-export function returnsToDraft(
-  latest: LatestReview,
-  { open, draft, head: currentHead }: Pick<PullState, 'open' | 'draft' | 'head'>,
-  head: string,
-): boolean {
-  return open && !draft && currentHead === head && isAtCap(latest) && !latest.running && !passesAt(latest, head);
+function namesOf(checks: readonly Check[], job: string): readonly string[] {
+  const names = checks.map(({ name }) => name).filter((name) => name === job || name.endsWith(` / ${job}`));
+  return [...new Set(names)];
 }
 
-function isVerdictCheck({ name }: Check): boolean {
-  return name === VERDICT_CHECK || name.endsWith(` / ${VERDICT_CHECK}`);
+function resultsOf(checks: readonly Check[]): (name: string) => string {
+  const ordered = [...checks].sort((a, b) => a.id - b.id);
+  const latest = [...new Map(ordered.map((check) => [`${check.id === STATUS_ID} ${check.name}`, check])).values()];
+  return (name) => {
+    const results = latest.filter((check) => check.name === name).map(({ result }) => result);
+    const failed = results.find((result) => FAILED.includes(result));
+    return failed ?? results.find((result) => !PASSED.includes(result)) ?? results[0] ?? 'not reported';
+  };
+}
+
+export interface DraftInput extends Pick<ReadinessInput, 'head' | 'pull' | 'checks'> {
+  readonly latest: LatestReview;
+}
+
+export function returnsToDraft({ head, pull, checks, latest }: DraftInput): boolean {
+  const resultOf = resultsOf(checks);
+  const failed = namesOf(checks, VERDICT_CHECK).some((name) => FAILED.includes(resultOf(name)));
+  const reviews = REVIEW_CHECKS.flatMap((job) => namesOf(checks, job));
+  const reviewing = checks.some(({ name, result }) => reviews.includes(name) && !isFinished(result));
+  const current = pull.open && !pull.draft && pull.head === head;
+  return current && failed && !reviewing && isAtCap(latest) && !passesAt(latest, head);
 }
 
 export function judgeReadiness(input: ReadinessInput): Readiness {
@@ -69,15 +90,9 @@ export function judgeReadiness(input: ReadinessInput): Readiness {
   const marker = holdMarker.toLowerCase();
   const held = marker !== '' && [pull.title, pull.body].some((text) => text.toLowerCase().includes(marker));
   const unresolved = threads.filter((thread) => !thread.resolved && !isUnansweredNit(thread)).length;
-  const ordered = [...checks].sort((a, b) => a.id - b.id);
-  const latest = [...new Map(ordered.map((check) => [`${check.id === STATUS_ID} ${check.name}`, check])).values()];
-  const resultOf = (name: string): string => {
-    const results = latest.filter((check) => check.name === name).map(({ result }) => result);
-    const failed = results.find((result) => FAILED.includes(result));
-    return failed ?? results.find((result) => !PASSED.includes(result)) ?? results[0] ?? 'not reported';
-  };
-  const gates = [...new Set([...requiredChecks, ...checks.filter(isVerdictCheck).map(({ name }) => name)])];
-  const unfinished = gates.filter((name) => ![...PASSED, ...FAILED].includes(resultOf(name)));
+  const resultOf = resultsOf(checks);
+  const gates = [...new Set([...requiredChecks, ...namesOf(checks, VERDICT_CHECK)])];
+  const unfinished = gates.filter((name) => !isFinished(resultOf(name)));
   const blockers = [
     ...(held ? [`Its title or description contains ${holdMarker}.`] : []),
     ...(verdict === undefined ? [`No completed review has a verdict at ${head}.`] : []),
@@ -138,11 +153,21 @@ const EACH_CHECK = `.data.repository.object.statusCheckRollup.contexts.nodes[]? 
   name: (.name // .context), id: (.databaseId // ${STATUS_ID}), result: (.conclusion // .state // .status)
 } | tojson`;
 
+function checksAt(head: string): readonly Check[] {
+  return rowsOf<Check>(CHECKS, EACH_CHECK, '-f', `head=${head}`);
+}
+
+export function isDraftDue(pull: string, head: string): boolean {
+  const checks = checksAt(head);
+  const latest = latestReview(pull);
+  return returnsToDraft({ head, checks, latest, pull: pullState(pull) });
+}
+
 export function readinessOf(
   pull: string,
   settings: Pick<ReadinessInput, 'head' | 'base' | 'holdMarker' | 'requiredChecks'>,
 ): Readiness {
-  const checks = rowsOf<Check>(CHECKS, EACH_CHECK, '-f', `head=${settings.head}`);
+  const checks = checksAt(settings.head);
   const verdict = verdictAt(latestReview(pull), settings.head);
   const threads = threadsOf(pull);
   return judgeReadiness({ ...settings, checks, threads, verdict, pull: pullState(pull) });

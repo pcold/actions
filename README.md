@@ -103,7 +103,7 @@ After every review, even a skipped, failed, or cancelled one, a last job named `
 
 - **Every push needs a verdict of its own.** After a push that starts no review, the check fails until someone adds `re-review`, even if the last verdict is `CLEAN` or the push only merges the base branch. A change of the base branch does not reset the verdict. Require [`head-review / Review at head`](#require-a-review-at-the-head) too if that matters to you.
 - **The limit of two reviews never passes.** If the last verdict is then `BLOCK` or for an older head, the check fails, and says that no push starts another review. [`mark-ready.yml`](#mark-a-draft-ready) also returns the pull request to draft. The `verdict` job cannot, because GitHub asks for `contents: write` to do so, and callers of this workflow do not grant it.
-- **The failure names the open `DEFECT` threads.** It leaves out the threads that the review of the head found fixed. It cannot list a `DEFECT` on a line outside the diff, because that is an ordinary comment.
+- **The failure names the open `DEFECT` threads.** It leaves out the threads that [`resolve-stale-threads.yml`](#resolve-stale-threads) would resolve. A fixed `DEFECT` stays in the list if someone replied to it, or if another finding in its file still stands. It cannot list a `DEFECT` on a line outside the diff, because that is an ordinary comment.
 - **A new review clears the verdict.** While it runs, and if it does not finish, the check fails.
 - **A Dependabot pull request fails** until someone adds `re-review`.
 - **A failure also fails the `review` job of your workflow.** A job with `needs: review` is then skipped, unless its `if` has a function such as `!cancelled()`. If you call `resolve-stale-threads.yml`, add the `if` line from [Optional checks](#optional-checks). Without it, stale threads stay open until a verdict passes.
@@ -235,10 +235,12 @@ It resolves nothing if no completed review covers the head, or if the pull reque
 - No review thread is unresolved. A `NIT` thread that nobody answered does not count.
 - Neither the title nor the description contains `hold-marker`, in any case.
 
-It also returns an open pull request to draft when both of these are true:
+It also returns an open pull request to draft when all of these are true:
 
+- The `Review verdict` check failed at this head. If you use the action without the reusable workflow, that check does not exist, and the pull request stays as it is.
 - Two or more reviews have completed, so [no push starts another](#when-it-reviews).
-- The last verdict is `BLOCK`, is for an older head, or was cleared by a review that did not finish. While a review runs, the pull request stays as it is.
+- The last verdict is `BLOCK`, is for an older head, or was cleared by a review that did not finish.
+- No review of this head is running.
 
 After `re-review` leads to a passing verdict, the workflow marks the pull request ready again under the rules above.
 

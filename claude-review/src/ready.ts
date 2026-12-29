@@ -1,8 +1,8 @@
 import { execFileSync } from 'node:child_process';
 import { setTimeout as sleep } from 'node:timers/promises';
 
-import { pullState, readinessOf, requiredChecksOf, returnsToDraft } from './readiness.ts';
-import { annotation, latestReview } from './review.ts';
+import { isDraftDue, pullState, readinessOf, requiredChecksOf } from './readiness.ts';
+import { annotation } from './review.ts';
 import { required, withInputs } from './signIn.ts';
 
 const environment = withInputs(process.env);
@@ -40,14 +40,13 @@ async function markReady(base: string): Promise<void> {
   }
 }
 
-const latest = latestReview(pull);
-const state = pullState(pull);
-if (returnsToDraft(latest, state, head)) {
+const { base, draft } = pullState(pull);
+if (draft) {
+  await markReady(base);
+} else if (isDraftDue(pull, head)) {
   setStage('--undo');
   const message = `The review limit is reached, and no passing verdict covers ${head}. See the Review verdict check.`;
   console.log(annotation('warning', 'Returned to draft', message));
-} else if (state.draft) {
-  await markReady(state.base);
 } else {
   console.log('It is not a draft, and nothing returns it to one.');
 }

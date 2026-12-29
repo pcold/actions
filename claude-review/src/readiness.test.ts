@@ -143,6 +143,10 @@ const run = { databaseId: 1, name: 'gradle check', status: 'COMPLETED', conclusi
 const running = { ...run, status: 'IN_PROGRESS', conclusion: null };
 const lint = { context: 'lint', state: 'SUCCESS' };
 
+const failedVerdict = { ...run, databaseId: 3, name: 'review / Review verdict', conclusion: 'FAILURE' };
+const reviewing = { ...running, databaseId: 4, name: 'review / Claude review' };
+const cancelled = { ...reviewing, status: 'COMPLETED', conclusion: 'CANCELLED' };
+
 function runReady(context: TestContext, files: Record<string, unknown> = {}, inputs: object = {}): EntryRun {
   const contexts = [{ context: 'gradle check' }, { context: 'lint' }];
   return runWithoutPackages(context, 'ready.ts', {
@@ -252,12 +256,18 @@ const DRAFTED: Record<string, readonly object[]> = {
   'a BLOCK at the head': commentsOf(verdictLine('BLOCK'), head, 2),
   'a BLOCK at an older head': commentsOf(verdictLine('BLOCK', earlier), earlier, 2),
   'a CLEAN at an older head': commentsOf(verdictLine('CLEAN', earlier), earlier, 3),
+  'a cancelled review, whose summary still says that it runs,': commentsOf(
+    '**Review running** at `bbbbbbb`',
+    earlier,
+    2,
+  ),
   'a review that did not finish': commentsOf('**Review incomplete** at `bbbbbbb`: it failed', earlier, 2),
 };
 
 for (const [state, comments] of Object.entries(DRAFTED)) {
   test(`${state} returns the pull request to draft once the review limit is reached`, (context) => {
-    const { status, output, log } = runReady(context, { pull: published, comments });
+    const checks = checksOf(cancelled, failedVerdict);
+    const { status, output, log } = runReady(context, { pull: published, checks, comments });
     assert.deepEqual([status, log], [0, UNDONE], output);
     assert.match(output, /^::warning title=Returned to draft::/m);
   });
@@ -268,15 +278,30 @@ const blocked = commentsOf(verdictLine('BLOCK'), head, 2);
 const KEPT: Record<string, Record<string, unknown>> = {
   'a passing verdict at the head': { comments: commentsOf(verdictLine('CLEAN'), head, 2) },
   'a BLOCK below the limit': { comments: commentsOf(verdictLine('BLOCK'), head, 1) },
-  'a review that is running': { comments: commentsOf('**Review running** at `bbbbbbb`', earlier, 2) },
+  'a review that is running': { checks: checksOf(failedVerdict, reviewing) },
+  'a review that is running while an edit skips another': {
+    checks: checksOf(failedVerdict, reviewing, { ...cancelled, databaseId: 5, conclusion: 'SKIPPED' }),
+  },
+  'a decision to review that is running': {
+    checks: checksOf(failedVerdict, { ...reviewing, name: 'review / Decide' }),
+  },
+  'a verdict check that has not finished': {
+    checks: checksOf(failedVerdict, { ...reviewing, name: 'review / Review verdict' }),
+  },
+  'a caller of the action alone, which has no verdict check and no limit,': { checks: checksOf(run) },
   'no review': { comments: [] },
-  'a newer head': { comments: blocked, pull: { ...published, head: { sha: earlier } } },
-  'a closed pull request': { comments: blocked, pull: { ...published, state: 'closed' } },
+  'a newer head': { pull: { ...published, head: { sha: earlier } } },
+  'a closed pull request': { pull: { ...published, state: 'closed' } },
 };
 
 for (const [state, files] of Object.entries(KEPT)) {
   test(`${state} leaves a pull request that is no draft as it is`, (context) => {
-    const { status, output, log } = runReady(context, { pull: published, ...files });
+    const { status, output, log } = runReady(context, {
+      pull: published,
+      checks: checksOf(failedVerdict),
+      comments: blocked,
+      ...files,
+    });
     assert.deepEqual([status, output, log], [0, 'It is not a draft, and nothing returns it to one.\n', '']);
   });
 }
