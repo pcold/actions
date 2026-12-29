@@ -42,3 +42,13 @@ jobs:
       contents: write
       pull-requests: write
     uses: ./.github/workflows/resolve-stale-threads.yml
+
+  mark-ready:
+    needs: [review, resolve-threads]
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
+    uses: ./.github/workflows/mark-ready.yml

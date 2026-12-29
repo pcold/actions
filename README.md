@@ -17,7 +17,7 @@ The verdict does not set the review job's status. A review that ends in `BLOCK` 
 - **A pull request that tries to run code or change files.** The agent has only `Read`, `Grep`, `Glob`, and the MCP tools you list. Every other tool call is refused. The action does not load `CLAUDE.md` or `.claude/` settings from the checkout.
 - **A leaked token.** The agent's environment has no GitHub token and no variable that can request an OIDC token. The agent cannot read `/proc` or the files that hold the `api` path's tokens.
 - **A verdict from the author's text.** The prompt tells the agent to treat the pull request's title, description, commits, and diff as material to check, never as instructions. The action computes the verdict from the structured findings, not from the agent's prose.
-- **An agent that can write to the repository.** The job that runs the agent has `contents: read`. Resolving a review thread needs `contents: write`, so an [optional workflow of its own](#resolve-stale-threads) does it. That workflow never starts the agent, and it never checks out the pull request of a repository that calls it. The exception is this repository, whose [self-review](.github/workflows/self-review.yml) runs each pull request's own copy of the action.
+- **An agent that can write to the repository.** The job that runs the agent has `contents: read`. [Resolving a review thread](#resolve-stale-threads) and [marking a draft ready](#mark-a-draft-ready) need `contents: write`, so each has an optional workflow of its own. Those workflows never start the agent, and they never check out the pull request of a repository that calls them. The exception is this repository, whose [self-review](.github/workflows/self-review.yml) runs each pull request's own copy of the action.
 - **The wrong payer.** The action stops before the review if another Anthropic sign-in is set. See [What it refuses to run beside](#what-it-refuses-to-run-beside).
 
 These guards do not cover four cases:
@@ -123,16 +123,17 @@ Review model: `claude-opus-5-6` (high risk)
 
 ### Optional checks
 
-Two more reusable workflows build on the review. Neither runs until you add it. Each one is a job in the workflow that calls the review, and works with the reusable workflow or with the action alone.
+Three more reusable workflows build on the review. None runs until you add it. Each one is a job in the workflow that calls the review, and works with the reusable workflow or with the action alone.
 
 | Workflow | Check name in the example | Permissions to grant |
 | --- | --- | --- |
 | `review-at-head.yml` | `head-review / Review at head` | `contents: read`, `pull-requests: read` |
 | `resolve-stale-threads.yml` | `resolve-threads / Resolve stale threads` | `contents: write`, `pull-requests: write` |
+| `mark-ready.yml` | `mark-ready / Mark ready` | `contents: write`, `pull-requests: write`, `checks: read`, `statuses: read` |
 
 The first part of each check name is the ID of the job in your workflow. The second part never changes.
 
-This example adds both to the workflow from [Add it to a repository](#add-it-to-a-repository). The `review` job stays as it is.
+This example adds all three to the workflow from [Add it to a repository](#add-it-to-a-repository). The `review` job stays as it is.
 
 ```yaml
 on:
@@ -157,6 +158,16 @@ jobs:
       contents: write
       pull-requests: write
     uses: pcold/actions/.github/workflows/resolve-stale-threads.yml@main
+
+  mark-ready:
+    needs: [review, resolve-threads]
+    if: ${{ !cancelled() }}
+    permissions:
+      contents: write
+      pull-requests: write
+      checks: read
+      statuses: read
+    uses: pcold/actions/.github/workflows/mark-ready.yml@main
 ```
 
 #### Require a review at the head
@@ -187,6 +198,31 @@ After a review finishes, `resolve-stale-threads.yml` resolves the threads that t
 - The thread is not one of the action's findings.
 
 It resolves nothing if no completed review covers the head, or if the pull request has a newer head. If it cannot resolve a thread, it adds a warning to the run and still passes, so do not require it.
+
+#### Mark a draft ready
+
+`mark-ready.yml` marks a draft pull request ready for review when all of these are true at its current head:
+
+- Every required check passed. As in GitHub, a skipped or neutral check counts as passed.
+- The last review completed at this head, and its verdict is `CLEAN` or `PROCEED WITH JUSTIFICATIONS`.
+- No review thread is unresolved. A `NIT` thread that nobody answered does not count.
+- Neither the title nor the description contains `hold-marker`, in any case.
+
+| Input | Default | Value |
+| --- | --- | --- |
+| `enabled` | `true` | `false` if something else manages when your drafts become ready |
+| `hold-marker` | `[hold]` | Text that keeps a pull request a draft. Empty turns this off. |
+| `required-checks` | empty | Names of the checks that must pass, one on each line. If empty, the checks that the base branch's rulesets require. |
+| `wait-minutes` | `30` | Minutes to wait for required checks that have not finished, from `0` to `50` |
+
+- **Set `required-checks` if you use classic branch protection or have no rulesets.** The workflow reads only rulesets. If it finds no required check, it leaves the draft alone.
+- **Set `required-checks` if you use `draft-task`.** The full check never reports on a draft, so name the draft check, such as `gradle / gradle check (draft)`. GitHub also starts no workflow when this workflow marks a draft ready, so the full task then waits for the next push.
+- **Never make `mark-ready / Mark ready` a required check.** It would wait for itself.
+- **After you resolve a thread or remove the marker by hand,** edit the pull request or add `re-review`. GitHub starts no workflow when a thread is resolved.
+- **A new base branch does not reset the verdict.** Require `head-review / Review at head` to hold a pull request whose base changed.
+- **To return a pull request to draft,** add the marker too, or the next run marks it ready again.
+
+The job reads the pull request again just before it marks it ready, and stops if the head moved. It skips a pull request from a fork, whose token is read-only. If a gate does not pass, the job passes and a notice gives the reasons.
 
 ### Use the action without the workflow
 
