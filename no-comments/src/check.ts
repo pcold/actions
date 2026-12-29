@@ -2,24 +2,27 @@ import { execFileSync } from 'node:child_process';
 
 export interface Finding { readonly path: string; readonly line: number; readonly text: string }
 export interface Options { readonly generatedPaths: readonly string[]; readonly excludePaths: readonly string[] }
-interface Comment { readonly line: number; readonly text: string; readonly block: boolean }
-interface Syntax { readonly line: readonly string[]; readonly block: readonly (readonly [string, string])[] }
+interface Comment { readonly line: number; readonly text: string; readonly block: boolean; readonly closed: boolean }
+interface Syntax { readonly line: readonly string[]; readonly block: readonly (readonly [string, string])[]; readonly kind: string }
 
-const C: Syntax = { line: ['//'], block: [['/*', '*/']] };
-const HASH: Syntax = { line: ['#'], block: [] };
+const C: Syntax = { line: ['//'], block: [['/*', '*/']], kind: '' };
+const HASH: Syntax = { line: ['#'], block: [], kind: '' };
 const BY_EXT: Record<string, Syntax> = {
   js: C, jsx: C, mjs: C, cjs: C, ts: C, tsx: C, mts: C, cts: C,
   java: C, kt: C, kts: C, c: C, h: C, cc: C, cpp: C, hpp: C, cs: C, go: C, swift: C, rs: C,
-  css: { line: [], block: C.block }, scss: C, less: C,
-  py: HASH, pyi: HASH, rb: HASH, sh: HASH, bash: HASH, zsh: HASH, yml: HASH, yaml: HASH,
-  sql: { line: ['--'], block: C.block },
-  html: { line: [], block: [['<!--', '-->']] }, htm: { line: [], block: [['<!--', '-->']] }, xml: { line: [], block: [['<!--', '-->']] },
+  css: { line: [], block: C.block, kind: '' }, scss: C, less: C,
+  py: { ...HASH, kind: 'py' }, pyi: { ...HASH, kind: 'py' }, rb: HASH,
+  sh: { ...HASH, kind: 'sh' }, bash: { ...HASH, kind: 'sh' }, zsh: { ...HASH, kind: 'sh' },
+  yml: { ...HASH, kind: 'yaml' }, yaml: { ...HASH, kind: 'yaml' },
+  sql: { line: ['--'], block: C.block, kind: '' },
+  html: { line: [], block: [['<!--', '-->']], kind: '' }, htm: { line: [], block: [['<!--', '-->']], kind: '' }, xml: { line: [], block: [['<!--', '-->']], kind: '' },
 };
 const LICENSE = /SPDX-License-Identifier|Copyright\s+(?:\(c\)|\d{4})/i;
 const ENCODING = /^#.*?coding[:=]\s*[-\w.]+/i;
 const GENERATED = /^(?:@generated\b|Code generated\b.*\bDO NOT EDIT\b|This file was automatically generated\b)/i;
 const PROSE = new Set(['md', 'markdown', 'txt', 'rst', 'adoc']);
 const SUPPRESS = new Set(['java', 'kt', 'kts']);
+const DECL = /^(?:<\?xml\b|<!DOCTYPE\b)/i;
 
 export function linesOf(value = ''): readonly string[] {
   return value.split('\n').map((line) => line.trim()).filter(Boolean);
@@ -46,55 +49,122 @@ const syntaxOf = (path: string): Syntax | undefined => {
   return !ext || PROSE.has(ext) ? undefined : BY_EXT[ext];
 };
 
+const indentOf = (line: string): number => line.match(/^\s*/)?.[0].length ?? 0;
+
 export function commentsIn(content: string, syntax: Syntax): readonly Comment[] {
   const found: Comment[] = [];
-  let block: string | undefined;
+  let block: string | undefined, heredoc: string | undefined, dash = false, py: string | undefined, yaml: number | undefined;
   content.split('\n').forEach((line, row) => {
     const trimmed = line.trimStart();
-    if (block) {
-      found.push({ line: row + 1, text: line, block: true });
-      if (line.includes(block)) block = undefined;
+    if (heredoc) {
+      if ((dash ? line.replace(/^\t+/, '') : line) === heredoc) heredoc = undefined;
       return;
     }
+    if (py) {
+      if (line.includes(py)) py = undefined;
+      return;
+    }
+    if (yaml !== undefined) {
+      if (!trimmed || indentOf(line) > yaml) return;
+      yaml = undefined;
+    }
+    if (block) {
+      const closed = line.includes(block);
+      found.push({ line: row + 1, text: line, block: true, closed });
+      if (closed) block = undefined;
+      return;
+    }
+    if (syntax.kind === 'sh') {
+      const here = /<<(-)?\s*(?:'([^']+)'|"([^"]+)"|([A-Za-z_]\w*))/.exec(line);
+      if (here) { dash = Boolean(here[1]); heredoc = here[2] ?? here[3] ?? here[4]; }
+    }
+    if (syntax.kind === 'py') {
+      for (const mark of ['"""', "'''"] as const) {
+        const count = line.split(mark).length - 1;
+        if (count % 2 === 1) py = mark;
+      }
+      if (py || /"""|'''/.test(line)) return;
+    }
+    if (syntax.kind === 'yaml' && /:\s*[|>][+-]?\d*\s*$/.test(line)) yaml = indentOf(line);
     const opened = syntax.block.find(([start]) => trimmed.startsWith(start));
     if (opened) {
-      found.push({ line: row + 1, text: line, block: true });
-      if (!trimmed.slice(opened[0].length).includes(opened[1])) block = opened[1];
+      const closed = trimmed.slice(opened[0].length).includes(opened[1]);
+      found.push({ line: row + 1, text: line, block: true, closed });
+      if (!closed) block = opened[1];
       return;
     }
-    if (syntax.line.some((token) => trimmed.startsWith(token))) found.push({ line: row + 1, text: line, block: false });
+    if (syntax.line.some((token) => trimmed.startsWith(token))) found.push({ line: row + 1, text: line, block: false, closed: true });
   });
   return found;
 }
 
 const bodyOf = (text: string): string => text.replace(/^\s*(?:\/\/|\/\*+|<!--|#|--|\*+)/, '').replace(/(?:\*\/|-->)\s*$/, '').trim();
 const reasonOf = (text: string): string => text.replace(/^[\s:.,;!?/#*_-]+/, '').replace(/[\s:.,;!?/#*_-]+$/, '');
+const reasoned = (rest: string): boolean => {
+  const match = /(?:\s--\s+|:\s+|\bbecause\b\s+)/i.exec(rest);
+  return Boolean(match && reasonOf(rest.slice(match.index + match[0].length)).length > 0);
+};
 
 function allowedSuppression(body: string): boolean | undefined {
-  const rules: readonly [RegExp, (match: RegExpExecArray) => boolean][] = [
-    [/^eslint-disable(?:-next-line|-line)?\b(.*)$/i, (match) => /--\s*\S/.test(match[1] ?? '') && reasonOf((match[1] ?? '').replace(/^.*?--/, '')).length > 0],
-    [/^@ts-(?:expect-error|ignore)\b(.*)$/i, (match) => reasonOf(match[1] ?? '').length > 0],
-    [/^noqa\b(?::\s*[A-Z]+\d+(?:[,\s]+[A-Z]+\d+)*)?\s*(.*)$/i, (match) => reasonOf(match[1] ?? '').length > 0],
-    [/^type:\s*ignore(?:\[[^\]]*\])?(.*)$/i, (match) => reasonOf(match[1] ?? '').length > 0],
-    [/^shellcheck\s+disable=\S+(.*)$/i, (match) => reasonOf(match[1] ?? '').length > 0],
-    [/^nolint(?::\S+)?\b(.*)$/i, (match) => reasonOf(match[1] ?? '').length > 0],
-    [/^pylint:\s*disable=\S+(.*)$/i, (match) => reasonOf(match[1] ?? '').length > 0],
+  const rules: readonly [RegExp, (match: RegExpExecArray) => string][] = [
+    [/^eslint-disable(?:-next-line|-line)?\b(.*)$/i, (match) => match[1] ?? ''],
+    [/^@ts-(?:expect-error|ignore)\b(.*)$/i, (match) => match[1] ?? ''],
+    [/^noqa\b(?::\s*[A-Z]+\d+(?:\s*,\s*[A-Z]+\d+)*)?(.*)$/i, (match) => match[1] ?? ''],
+    [/^type:\s*ignore(?:\[[^\]]*\])?(.*)$/i, (match) => match[1] ?? ''],
+    [/^shellcheck\s+disable=\s*[\w-]+(?:\s*,\s*[\w-]+)*(.*)$/i, (match) => match[1] ?? ''],
+    [/^nolint(?::\s*[\w-]+(?:\s*,\s*[\w-]+)*)?\b(.*)$/i, (match) => match[1] ?? ''],
+    [/^pylint:\s*disable=\s*[\w-]+(?:\s*,\s*[\w-]+)*(.*)$/i, (match) => match[1] ?? ''],
   ];
-  for (const [pattern, ok] of rules) {
+  for (const [pattern, rest] of rules) {
     const match = pattern.exec(body);
-    if (match) return ok(match);
+    if (match) return reasoned(rest(match));
   }
   return undefined;
+}
+
+function slashReason(line: string): boolean {
+  const at = line.indexOf('//');
+  return at >= 0 && reasonOf(line.slice(at + 2)).length > 0;
+}
+
+function closesBareSuppress(lines: readonly string[], lineNo: number): boolean {
+  let depth = 0, open = false;
+  for (let i = 0; i < lineNo; i++) {
+    const line = lines[i] ?? '';
+    if (!open && /@Suppress(?:Warnings)?\s*\(/.test(line)) open = true;
+    if (!open) continue;
+    for (const char of line) depth += char === '(' ? 1 : char === ')' ? -1 : 0;
+    if (depth <= 0) {
+      if (i + 1 === lineNo) return !slashReason(line);
+      open = false;
+      depth = 0;
+    }
+  }
+  return false;
+}
+
+function preamble(lines: readonly string[], comments: readonly Comment[]): readonly Comment[] {
+  const at = new Map(comments.map((comment) => [comment.line, comment]));
+  const out: Comment[] = [];
+  let index = 0;
+  while (index < lines.length) {
+    const raw = lines[index] ?? '';
+    if (!raw.trim() || raw.startsWith('#!') || DECL.test(raw.trim()) || ENCODING.test(raw.trimStart())) { index += 1; continue; }
+    const comment = at.get(index + 1);
+    if (!comment) break;
+    out.push(comment);
+    index += 1;
+  }
+  return out;
 }
 
 function leading(lines: readonly string[], comments: readonly Comment[]): readonly Comment[] {
   const at = new Map(comments.map((comment) => [comment.line, comment]));
   const out: Comment[] = [];
-  let index = lines[0]?.startsWith('#!') ? 1 : 0;
-  if (index < 2 && ENCODING.test((lines[index] ?? '').trimStart()) && at.get(index + 1)) index += 1;
-  let open = false;
+  let index = 0, open = false, started = false;
   while (index < lines.length) {
     const raw = lines[index] ?? '';
+    if (!started && (!raw.trim() || raw.startsWith('#!') || DECL.test(raw.trim()) || ENCODING.test(raw.trimStart()))) { index += 1; continue; }
     const comment = at.get(index + 1);
     if (!raw.trim()) {
       if (!open) break;
@@ -102,8 +172,9 @@ function leading(lines: readonly string[], comments: readonly Comment[]): readon
       continue;
     }
     if (!comment) break;
+    started = true;
     out.push(comment);
-    open = comment.block && !raw.includes(comment.text.trimStart().startsWith('<!--') ? '-->' : '*/');
+    open = comment.block && !comment.closed;
     index += 1;
   }
   return out;
@@ -111,24 +182,28 @@ function leading(lines: readonly string[], comments: readonly Comment[]): readon
 
 const git = (cwd: string, ...args: readonly string[]): string => execFileSync('git', args, { cwd, encoding: 'utf8', maxBuffer: Infinity });
 
-function addedByPath(diff: string): Map<string, Set<number>> {
-  const files = new Map<string, Set<number>>();
-  let path: string | undefined, next = 0, hunk = false;
+function addedLines(diff: string): Set<number> {
+  const added = new Set<number>();
+  let next = 0, hunk = false;
   for (const line of diff.split('\n')) {
-    if (line.startsWith('diff --git ')) { path = undefined; hunk = false; continue; }
-    if (!hunk && line.startsWith('+++ ')) {
-      const raw = line.slice(4).replace(/\t$/, '');
-      path = raw === '/dev/null' ? undefined : raw.startsWith('b/') ? raw.slice(2) : raw;
-      if (path) files.set(path, files.get(path) ?? new Set());
-      continue;
-    }
     const mark = /^@@ -\d+(?:,\d+)? \+(\d+)/.exec(line);
     if (mark) { hunk = true; next = Number(mark[1]); continue; }
-    if (!path || !hunk) continue;
-    if (line.startsWith('+')) files.get(path)!.add(next++);
+    if (!hunk) continue;
+    if (line.startsWith('+')) added.add(next++);
     else if (line.startsWith(' ')) next += 1;
   }
-  return files;
+  return added;
+}
+
+function changedPaths(status: string): readonly (readonly [string, string])[] {
+  const parts = status.split('\0');
+  const out: (readonly [string, string])[] = [];
+  for (let i = 0; i < parts.length && parts[i]; ) {
+    const code = parts[i]!;
+    if (code.startsWith('R') || code.startsWith('C')) { out.push([parts[i + 1]!, parts[i + 2]!]); i += 3; }
+    else { out.push([parts[i + 1]!, parts[i + 1]!]); i += 2; }
+  }
+  return out;
 }
 
 export function findingsIn(files: ReadonlyMap<string, { readonly content: string; readonly added: ReadonlySet<number> }>, options: Options): readonly Finding[] {
@@ -139,8 +214,8 @@ export function findingsIn(files: ReadonlyMap<string, { readonly content: string
     if (!syntax || file.content.includes('\0')) continue;
     const lines = file.content.split('\n');
     const comments = commentsIn(file.content, syntax);
+    if (preamble(lines, comments).some((comment) => GENERATED.test(bodyOf(comment.text)))) continue;
     const head = leading(lines, comments);
-    if (head.some((comment) => GENERATED.test(bodyOf(comment.text)))) continue;
     const allow = new Set<number>();
     if (lines[0]?.startsWith('#!')) allow.add(1);
     if (['py', 'pyi'].includes(extOf(path)) && ENCODING.test((lines[0] ?? '').trimStart())) allow.add(1);
@@ -151,7 +226,7 @@ export function findingsIn(files: ReadonlyMap<string, { readonly content: string
       const raw = lines[line - 1] ?? '';
       const comment = byLine.get(line);
       if (allow.has(line)) continue;
-      const bare = !comment && SUPPRESS.has(extOf(path)) && /@Suppress(?:Warnings)?\s*\(/.test(raw) && reasonOf(raw.replace(/.*@Suppress(?:Warnings)?\s*\([^)]*\)/, '')).length === 0;
+      const bare = !comment && SUPPRESS.has(extOf(path)) && closesBareSuppress(lines, line);
       if ((comment && allowedSuppression(bodyOf(comment.text)) !== true) || bare) findings.push({ path, line, text: raw.trim() });
     }
   }
@@ -160,18 +235,21 @@ export function findingsIn(files: ReadonlyMap<string, { readonly content: string
 
 export function checkRepository(cwd: string, base: string, head: string, options: Options): readonly Finding[] {
   const fork = git(cwd, 'merge-base', base, head).trim();
-  const added = addedByPath(git(cwd, '--literal-pathspecs', '-c', 'core.quotepath=false', 'diff', '--text', '--no-ext-diff', '--no-textconv', '--no-color', '--unified=0', '--find-renames', '--ignore-submodules=all', fork, head));
+  const paths = changedPaths(git(cwd, '--literal-pathspecs', '-c', 'core.quotepath=false', 'diff', '--name-status', '-z', '--find-renames', '--diff-filter=ACMR', '--ignore-submodules=all', fork, head));
   const files = new Map<string, { content: string; added: Set<number> }>();
-  for (const [path, lines] of added) {
-    if (lines.size === 0 || !syntaxOf(path)) continue;
+  for (const [from, path] of paths) {
+    if (!syntaxOf(path)) continue;
     if ([...options.excludePaths, ...options.generatedPaths].some((glob) => matchesGlob(path, glob))) continue;
     if (git(cwd, 'ls-tree', head, '--', path).startsWith('160000')) continue;
-    files.set(path, { content: git(cwd, 'show', `${head}:${path}`), added: lines });
+    const added = addedLines(git(cwd, '--literal-pathspecs', '-c', 'core.quotepath=false', 'diff', '--text', '--no-ext-diff', '--no-textconv', '--no-color', '--unified=0', '--find-renames', fork, head, '--', from, path));
+    if (added.size === 0) continue;
+    files.set(path, { content: git(cwd, 'show', `${head}:${path}`), added });
   }
   return findingsIn(files, options);
 }
 
 export function annotation(finding: Finding): string {
   const escape = (value: string): string => value.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
-  return `::error file=${escape(finding.path).replaceAll(':', '%3A').replaceAll(',', '%2C')},line=${finding.line}::Added comment: ${escape(finding.text)}`;
+  const path = escape(finding.path).replaceAll(':', '%3A').replaceAll(',', '%2C');
+  return `::error file=${path},line=${finding.line}::Added comment at ${path}:${finding.line}: ${escape(finding.text)}`;
 }
