@@ -60,28 +60,45 @@ const UNREVIEWED: Record<string, readonly [push: (pull: Pull) => unknown, refusa
       pull.advanceBase({ 'a.txt': text({ 14: 'theirs' }) });
       return pull.merge({ 'a.txt': text({ 14: 'theirs', 15: 'ours' }) });
     },
-    /blends a conflict/,
+    /settles a conflict/,
   ],
   'a conflict settled by rewritten lines': [
     (pull) => {
       pull.advanceBase({ 'a.txt': text({ 15: 'theirs' }) });
       return pull.merge({ 'a.txt': text({ 15: 'ours and theirs' }) });
     },
-    /blends a conflict/,
+    /settles a conflict/,
+  ],
+  'a conflict whose lines the base moved, settled with the side of the pull request,': [
+    (pull) => {
+      pull.advanceBase({ 'e.txt': 'load\nauthorize\nsave\n' });
+      pull.merge();
+      pull.commit({ 'e.txt': 'load\nsave\nauthorize\n' });
+      pull.advanceBase({ 'e.txt': 'authorize\nload\nsave\n' });
+      return pull.merge({ 'e.txt': 'load\nsave\nauthorize\n' });
+    },
+    /settles a conflict/,
+  ],
+  'a merge of a base that made the same change': [
+    (pull) => {
+      pull.advanceBase({ 'a.txt': text({ 15: 'ours' }), 'c.txt': 'new\n' });
+      return pull.merge();
+    },
+    /are not the same at/,
   ],
   'a conflict settled with the side of the pull request, which undoes the base,': [
     (pull) => {
       pull.advanceBase({ 'a.txt': text({ 15: 'theirs' }) });
       return pull.merge({ 'a.txt': text({ 15: 'ours' }) });
     },
-    /are not the same at/,
+    /settles a conflict/,
   ],
   'a conflict settled with the side of the base, which drops a reviewed line,': [
     (pull) => {
       pull.advanceBase({ 'a.txt': text({ 15: 'theirs' }) });
       return pull.merge({ 'a.txt': text({ 15: 'theirs' }) });
     },
-    /are not the same at/,
+    /settles a conflict/,
   ],
   'an extra hunk in a merge without a conflict': [
     (pull) => {

@@ -188,6 +188,15 @@ test('the job flips a draft whose gates pass', (context) => {
   assert.deepEqual([status, log], [0, FLIPPED], output);
 });
 
+const carried = `### CLEAN (carried from ${earlier} across merge-only ${head})\n${verdictLine('CLEAN', earlier)}`;
+
+test('the job flips a draft whose verdict was carried to the head, but to no other commit', (context) => {
+  const { status, output, log } = runReady(context, { comments: commentsOf(carried, earlier) });
+  assert.deepEqual([status, log], [0, FLIPPED], output);
+  const elsewhere = carried.replace(head, 'c'.repeat(40));
+  assert.equal(runReady(context, { comments: commentsOf(elsewhere, earlier) }).log, '');
+});
+
 test('the job waits for a check that is still running, then flips', (context) => {
   const { status, output, log } = runReady(context, {
     checks: checksOf(running, lint),
@@ -282,6 +291,7 @@ const blocked = commentsOf(verdictLine('BLOCK'), head, 2);
 
 const KEPT: Record<string, Record<string, unknown>> = {
   'a passing verdict at the head': { comments: commentsOf(verdictLine('CLEAN'), head, 2) },
+  'a verdict that was carried to the head': { comments: commentsOf(carried, earlier, 2) },
   'a BLOCK below the limit': { comments: commentsOf(verdictLine('BLOCK'), head, 1) },
   'a review that is running': { checks: checksOf(failedVerdict, reviewing) },
   'a review that is running while an edit skips another': {

@@ -21,18 +21,13 @@ export function patchOf(base: string, head: string, cwd: string, ...flags: reado
   return id;
 }
 
-export function takesOneSide(merge: string, parents: readonly string[], cwd: string): boolean {
-  const [ours = [], theirs = []] = ['ours', 'theirs'].map((side) => {
-    const args = ['merge-tree', '--write-tree', '--no-messages', '-X', side, ...parents];
-    const { status, stdout, stderr } = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: Infinity });
-    const [tree] = stdout?.split('\n') ?? [];
-    if (!tree || (status !== 0 && status !== 1)) {
-      throw new Error(`git merge-tree failed for ${merge}: ${stderr}`);
-    }
-    const flags = ['-r', '--name-only', '--no-renames', '--ignore-submodules=none', '-z'];
-    return git(cwd, 'diff-tree', ...flags, tree, merge).split('\0').filter(Boolean);
-  });
-  return !ours.some((path) => theirs.includes(path));
+function mergedTree(parents: readonly string[], cwd: string): string | undefined {
+  const args = ['merge-tree', '--write-tree', '--no-messages', ...parents];
+  const { status, stdout, stderr } = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: Infinity });
+  if (status !== 0 && status !== 1) {
+    throw new Error(`git merge-tree failed for ${parents.join(' and ')}: ${stderr}`);
+  }
+  return status === 0 ? stdout.trim() : undefined;
 }
 
 export function checkMerge(base: string, head: string, cwd: string): MergeCheck {
@@ -52,8 +47,12 @@ export function checkMerge(base: string, head: string, cwd: string): MergeCheck 
   if (!isAncestor(merged, base, cwd)) {
     return { parent, refusal: `${commit} merges ${merged}, which is not on ${base}.` };
   }
-  if (!takesOneSide(commit, [parent, merged], cwd)) {
-    return { parent, refusal: `${commit} blends a conflict, or has an edit that the merge does not make.` };
+  const tree = mergedTree([parent, merged], cwd);
+  if (!tree) {
+    return { parent, refusal: `${commit} settles a conflict, and no review covers how.` };
+  }
+  if (tree !== git(cwd, 'rev-parse', `${commit}^{tree}`).trim()) {
+    return { parent, refusal: `${commit} has an edit that the merge does not make.` };
   }
   const [before, after] = [parent, commit].map((tip) => patchOf(base, tip, cwd, '--unified=0'));
   return before === after

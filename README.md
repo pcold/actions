@@ -116,17 +116,17 @@ A push that only merges the base branch needs no new review. The `Review verdict
 - The head is a merge of two commits. The first parent has the verdict `CLEAN`, or `PROCEED WITH JUSTIFICATIONS` with every review thread resolved. If the first parent is itself such a merge, the job checks it in the same way, back to the reviewed commit.
 - The second parent is on the base branch.
 - The reviewed commit still forks from the base branch where it did at the review.
-- The conflicting lines of each file all come from one side, and the rest is what git merges by itself.
+- The merge has no conflict, and its files are exactly what git merges by itself.
 - The lines that the pull request changes, compared with its merge base, are the same at the head as at the first parent.
 
-The check then passes, `review/verdict` is a success, and the summary comment's heading is `CLEAN (carried from <parent> across merge-only <head>)`, with the review collapsed below it. In any other case the check fails, and its message says why the verdict does not carry.
+The check then passes, `review/verdict` is a success, and the summary comment's heading is the verdict and its origin, such as `CLEAN (carried from <parent> across merge-only <head>)`, with the review collapsed below it. In any other case the check fails, and its message says why the verdict does not carry.
 
-- **A merge with a conflict seldom carries the verdict.** Lines from both sides are a blend, which nobody reviewed. Lines from one side alone undo a change of the base branch or drop one of the pull request, so the diff is no longer the reviewed one.
-- **Each run checks the merges again, against the base branch that the pull request has now.** A change of the base branch drops a carried verdict if a merge brought in commits that the new base does not have, or if the reviewed commit forks from it elsewhere. That needs `edited` in `types`.
+- **A merge with a conflict never carries the verdict.** Lines from both sides are a blend that nobody reviewed. Lines from one side undo a change of the base branch or drop one of the pull request.
+- **Each run checks the merges again, against the base branch that the pull request has now.** A change of the base branch drops a carried verdict if a merge brought in commits that the new base does not have, or if the reviewed commit forks from it elsewhere. That needs `edited` in `types`. Without it, no run starts after such a change, and the check stays as it was.
 - **After you resolve the last thread,** run the failed check again.
 - **[`Review at head`](#require-a-review-at-the-head) does not accept a carried verdict.** It still asks for a review of the new head.
 
-To make the same check of a merge elsewhere, run the script in a checkout with the full history. It needs Node 22.18 and git 2.43 or later, and no packages.
+To make the same check of a merge elsewhere, run the script in a checkout with the full history. It needs Node 22.18 and git 2.39 or later, and no packages.
 
 ```sh
 node claude-review/src/verifyMerge.ts refs/remotes/origin/main HEAD
