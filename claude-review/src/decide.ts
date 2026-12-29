@@ -1,5 +1,6 @@
 import { appendFileSync } from 'node:fs';
 
+import { settlesConflict } from './mergeOnly.ts';
 import { lastCompletedReview, pullTips } from './review.ts';
 import { required } from './signIn.ts';
 import { changedSince, decideTurn } from './turn.ts';
@@ -14,6 +15,7 @@ const { decision, reason } = decideTurn({
   currentHead: pullTips(pull).head,
   readLastReview: () => lastCompletedReview(pull),
   changedSince: (last) => changedSince(last, base, head, process.cwd()),
+  settlesConflict: (last) => settlesConflict(last.head, base, head, process.cwd()),
 });
 console.log(`Decision: ${decision}, because ${reason}`);
 appendFileSync(required(process.env, 'GITHUB_OUTPUT'), `decision=${decision}\n`);

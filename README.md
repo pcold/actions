@@ -72,8 +72,8 @@ The workflow takes every input in [Inputs](#inputs) except `claude-code-oauth-to
 When a pull request is opened, reopened, or pushed to, a first job named `Decide` reads the pull request's own review record and applies these rules in order:
 
 1. If no review has completed, it starts the first one.
-2. If two reviews have completed, it starts no more.
-3. If the last review found no `DEFECT`, it starts none.
+2. If two reviews have completed, it starts no more, except for a [merge that settles a conflict](#review-a-merge-that-settles-a-conflict).
+3. If the last review found no `DEFECT`, it starts none, with the same exception.
 4. If the diff changed since that review, it starts the second one. Otherwise, it starts none.
 
 The diff counts as unchanged after a rebase that keeps it as it was, and after a push that only merges the base branch. In such a merge, the conflicting lines of each file must all come from one side, and the rest must be what git merges by itself. Any other edit in the merge counts as a change.
@@ -87,6 +87,15 @@ The `re-review` label skips these rules and starts a review. A push while the la
 - A new review cancels the one in progress for an earlier head. A push that starts no review cancels nothing. Decisions on the same pull request wait for each other. A run whose head is no longer the current one starts no review, even with the label, so it does not cancel the review of a newer head.
 - After a run that started with the `re-review` label on, the workflow removes the label, whether the review finished, failed, was cancelled, or did not start because the head had changed. You can then add the label again. If a review started without the label and you add it meanwhile, it stays on for the run that it starts. That needs `labeled` in `types`.
 - The log of `Decide` gives the reason for each decision. If that job fails, `Claude review` fails too.
+
+#### Review a merge that settles a conflict
+
+A merge of the base branch that settles a conflict [never carries a verdict](#carry-a-verdict-across-a-merge). `Decide` therefore starts one review of such a head, even if two reviews have completed. Both of these must be true:
+
+- Every commit from the head back to the last reviewed commit, along the first parents, is a merge of the base branch.
+- At least one of those merges settles a conflict. Each of the others is one that would carry a verdict.
+
+That review covers the whole diff of the pull request, and it counts like any other. A later merge that settles another conflict gets a review of its own. If the push also has an ordinary commit, the exception does not apply. If the last review found a `DEFECT` and the limit is not reached, rule 4 decides instead. A merge that takes one side of each conflict then starts none, and leaves the second review for the fix.
 
 #### Check name
 
@@ -103,7 +112,7 @@ The review's check is named `review / Claude review`, and the verdict's is `revi
 After every review, even a skipped, failed, or cancelled one, a last job named `Review verdict` reads the verdict in the summary comment. It passes only if that verdict is `CLEAN` or `PROCEED WITH JUSTIFICATIONS`, and is for the current head commit or [carried to it](#carry-a-verdict-across-a-merge). It covers every pull request, high-risk or not. To make a `BLOCK` stop a merge, require the status [`review/verdict`](#mirror-the-verdict-as-a-status), or this check if you do not add that workflow.
 
 - **Every push needs a verdict of its own, except a verified merge of the base branch.** After any other push that starts no review, the check fails until someone adds `re-review`, even if the last verdict is `CLEAN`. A change of the base branch does not reset the verdict of a reviewed head. Require [`head-review / Review at head`](#require-a-review-at-the-head) too if that matters to you.
-- **Reaching the limit of two reviews does not make the check pass.** If the last verdict is then `BLOCK`, or for an older head and not carried to this one, the check fails, and says that no push starts another review. [`mark-ready.yml`](#mark-a-draft-ready) also returns the pull request to draft. The `verdict` job cannot, because GitHub asks for `contents: write` to do so, and callers of this workflow do not grant it.
+- **Reaching the limit of two reviews does not make the check pass.** If the last verdict is then `BLOCK`, or for an older head and not carried to this one, the check fails. Its message says that no push starts another review, except a merge that settles a conflict. [`mark-ready.yml`](#mark-a-draft-ready) also returns the pull request to draft. The `verdict` job cannot, because GitHub asks for `contents: write` to do so, and callers of this workflow do not grant it.
 - **The failure names the open `DEFECT` threads.** It leaves out the threads that [`resolve-stale-threads.yml`](#resolve-stale-threads) would resolve. A fixed `DEFECT` stays in the list if someone replied to it, or if another finding in its file still stands. It cannot list a `DEFECT` on a line outside the diff, because that is an ordinary comment.
 - **An event that starts no review waits for the review of its head.** An edit right after a push queues behind the run for that push, then reads the newest verdict. It does not fail because the review has not finished yet.
 - **A new review clears the verdict.** If it does not finish, the check fails. The check also fails if a run reaches it while the `re-review` label is on. GitHub reports this check only after the review, so an earlier pass at the same head stays until then. The status `review/verdict` turns pending at once instead.
@@ -123,7 +132,7 @@ A push that only merges the base branch needs no new review. The `Review verdict
 
 The check then passes, `review/verdict` is a success, and the summary comment's heading is the verdict and its origin, such as `CLEAN (carried from <parent> across merge-only <head>)`, with the review collapsed below it. In any other case the check fails, and its message says why the verdict does not carry.
 
-- **A merge with a conflict never carries the verdict.** Lines from both sides are a blend that nobody reviewed. Lines from one side undo a change of the base branch or drop one of the pull request.
+- **A merge with a conflict never carries the verdict.** Lines from both sides are a blend that nobody reviewed. Lines from one side undo a change of the base branch or drop one of the pull request. `Decide` can [start a review of such a merge](#review-a-merge-that-settles-a-conflict) instead.
 - **Each run checks the merges again, against the base branch that the pull request has now.** A change of the base branch drops a carried verdict if a merge brought in commits that the new base does not have, or if the reviewed commit forks from it elsewhere. That needs `edited` in `types`. Without it, no run starts after such a change, and the check stays as it was.
 - **After you resolve the last thread,** run the failed check again.
 - **[`Review at head`](#require-a-review-at-the-head) does not accept a carried verdict.** It still asks for a review of the new head.
@@ -287,7 +296,7 @@ It resolves nothing if no completed review covers the head, or if the pull reque
 It also returns an open pull request to draft when all of these are true:
 
 - The `Review verdict` check failed at this head. If you use the action without the reusable workflow, that check does not exist, and the pull request stays as it is.
-- Two or more reviews have completed, so [no push starts another](#when-it-reviews).
+- Two or more reviews have completed, so [no push starts another](#when-it-reviews), except a merge that settles a conflict.
 - The last verdict is `BLOCK`, is for an older head and was not carried to this one, or was cleared by a review that did not finish.
 - No review of this head is running.
 

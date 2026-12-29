@@ -28,6 +28,7 @@ function decide(input: Partial<TurnInput>): Turn['decision'] {
     currentHead: input.head ?? head,
     readLastReview: () => undefined,
     changedSince: () => true,
+    settlesConflict: () => false,
     ...input,
   }).decision;
 }
@@ -49,11 +50,24 @@ test('a push after a DEFECT that leaves the diff as it was is not', () => {
   assert.equal(decide({ readLastReview: () => reviewed(1, true), changedSince: () => false }), 'skip');
 });
 
-test('a third review never starts', () => {
+test('a third review does not start after an ordinary push', () => {
   for (const reviews of [2, 3]) {
     assert.equal(decide({ readLastReview: () => reviewed(reviews, true) }), 'skip');
     assert.equal(decide({ reopened: true, readLastReview: () => reviewed(reviews, true) }), 'hold');
   }
+});
+
+test('a merge that settles a conflict is reviewed at the cap, after a CLEAN review, and at a reopened head', () => {
+  const settlesConflict = () => true;
+  for (const last of [reviewed(1, false), reviewed(2, false), reviewed(2, true), reviewed(3, true)]) {
+    assert.equal(decide({ readLastReview: () => last, settlesConflict }), 'review');
+    assert.equal(decide({ reopened: true, readLastReview: () => last, settlesConflict }), 'review');
+  }
+});
+
+test('a merge that settles a conflict with one side leaves the second review for the fix of a DEFECT', () => {
+  const input = { changedSince: () => false, settlesConflict: () => true };
+  assert.equal(decide({ readLastReview: () => reviewed(1, true), ...input }), 'skip');
 });
 
 test('the label forces a review, and nothing else is read', () => {
@@ -118,6 +132,11 @@ function advanceBase({ git, commit }: Pull, content: string): void {
 function conflict(pull: Pull, clean: Record<number, string> = {}): void {
   advanceBase(pull, text({ 15: 'theirs', ...clean }));
   assert.throws(() => pull.mergeBase());
+}
+
+function settle(pull: Pull, line: string): void {
+  conflict(pull);
+  pull.commit({ 'a.txt': text({ 15: line }) });
 }
 
 test('a commit that edits the diff changes it, even in whitespace alone', (context) => {
@@ -263,4 +282,76 @@ test("the entry decides from the pull request's own record, and says why", (cont
   const late = runDecide(context, pull, 1, { FORCED: 'true' }, earlier);
   assert.deepEqual([late.status, late.decision], [0, 'decision=hold\n'], late.output);
   assert.match(late.output, /^Decision: hold, because the head is now a{40}/);
+});
+
+const AT_THE_CAP: Record<string, readonly [push: (pull: Pull) => void, decision: string]> = {
+  'a merge that blends a conflict': [(pull) => settle(pull, 'ours and theirs'), 'review'],
+  'a merge that settles a conflict with the side of the pull request': [(pull) => settle(pull, 'ours'), 'review'],
+  'a merge that settles a conflict with the side of the base': [(pull) => settle(pull, 'theirs'), 'review'],
+  'a merge that settles a conflict after one that resolves nothing': [
+    (pull) => {
+      advanceBase(pull, text({ 2: 'theirs' }));
+      pull.mergeBase();
+      settle(pull, 'ours and theirs');
+    },
+    'review',
+  ],
+  'a merge that resolves nothing after one that settles a conflict': [
+    (pull) => {
+      settle(pull, 'ours and theirs');
+      advanceBase(pull, text({ 2: 'theirs', 15: 'theirs' }));
+      pull.mergeBase();
+    },
+    'review',
+  ],
+  'a merge that resolves nothing': [
+    (pull) => {
+      advanceBase(pull, text({ 2: 'theirs' }));
+      pull.mergeBase();
+    },
+    'skip',
+  ],
+  'an ordinary commit': [(pull) => void pull.commit({ 'a.txt': text({ 15: 'fixed' }) }), 'skip'],
+  'an ordinary commit before a merge that settles a conflict': [
+    (pull) => {
+      pull.commit({ 'b.txt': text({ 3: 'edited' }) });
+      settle(pull, 'ours and theirs');
+    },
+    'skip',
+  ],
+  'an ordinary commit after a merge that settles a conflict': [
+    (pull) => {
+      settle(pull, 'ours and theirs');
+      pull.commit({ 'b.txt': text({ 3: 'edited' }) });
+    },
+    'skip',
+  ],
+  'a merge of another branch that settles a conflict': [
+    (pull) => {
+      pull.git('switch', '--quiet', '--create', 'other', 'main');
+      pull.commit({ 'a.txt': text({ 15: 'other' }) });
+      pull.git('switch', '--quiet', 'topic');
+      assert.throws(() => pull.git('merge', '--quiet', '--no-edit', 'other'));
+      pull.commit({ 'a.txt': text({ 15: 'ours and other' }) });
+    },
+    'skip',
+  ],
+};
+
+for (const [push, [run, decision]] of Object.entries(AT_THE_CAP)) {
+  test(`at the cap, ${push} gets the decision ${decision}`, (context) => {
+    const pull = pullRequest(context);
+    run(pull);
+    const decided = runDecide(context, pull, 2);
+    assert.deepEqual([decided.status, decided.decision], [0, `decision=${decision}\n`], decided.output);
+  });
+}
+
+test('the review of a merge that settles a conflict is the only one for that head', (context) => {
+  const pull = pullRequest(context);
+  settle(pull, 'ours and theirs');
+  const first = runDecide(context, pull, 2);
+  assert.match(first.output, /^Decision: review, because only merges of the base follow .* settles a conflict/);
+  const last = { ...pull.last, head: pull.git('rev-parse', 'HEAD') };
+  assert.equal(runDecide(context, { ...pull, last }, 3).decision, 'decision=skip\n');
 });

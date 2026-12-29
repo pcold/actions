@@ -5,6 +5,7 @@ const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
 export interface MergeCheck {
   readonly parent: string;
   readonly refusal?: string;
+  readonly conflict?: boolean;
 }
 
 export function git(cwd: string, ...args: readonly string[]): string {
@@ -52,7 +53,7 @@ export function checkMerge(base: string, head: string, cwd: string): MergeCheck 
   }
   const trees = [EMPTY_TREE, parent, merged].map((attributes) => mergedTree(attributes, [parent, merged], cwd));
   if (trees.includes(undefined)) {
-    return { parent, refusal: `${commit} settles a conflict, and no review covers how.` };
+    return { parent, refusal: `${commit} settles a conflict, and no review covers how.`, conflict: true };
   }
   const committed = git(cwd, 'rev-parse', `${commit}^{tree}`).trim();
   if (trees.some((tree) => tree !== committed)) {
@@ -69,4 +70,18 @@ export function checkMerges(reviewed: string, base: string, head: string, cwd: s
   return check.refusal || check.parent === reviewed
     ? check
     : { ...checkMerges(reviewed, base, check.parent, cwd), parent: check.parent };
+}
+
+export function settlesConflict(reviewed: string, base: string, head: string, cwd: string): boolean {
+  let settled = false;
+  let tip = head;
+  while (tip !== reviewed) {
+    const { parent, refusal, conflict = false } = checkMerge(base, tip, cwd);
+    if (refusal && !conflict) {
+      return false;
+    }
+    settled ||= conflict;
+    tip = parent;
+  }
+  return settled;
 }

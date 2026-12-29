@@ -98,7 +98,9 @@ export function judgeVerdict(input: VerdictInput): VerdictResult {
   const message = [
     state,
     ...(refusal ? [`The verdict does not carry to the head. ${refusal}`] : []),
-    ...(isAtCap(latest) ? [`The limit of ${REVIEW_CAP} reviews is reached, so no push starts another.`] : []),
+    ...(isAtCap(latest)
+      ? [`The limit of ${REVIEW_CAP} reviews is reached, so no push starts another, except a merge that settles a conflict.`]
+      : []),
     'Fix the findings that block it, if any. Then add the re-review label, unless a push already started a review.',
     'Open DEFECT threads, besides any comment on a line outside the diff:',
     ...(defects.length > 0 ? defects : ['none']).map((defect) => `- ${defect}`),
