@@ -23,6 +23,7 @@ on:
       runner-instances: { type: string, default: '' }
       cloud-project: { type: string, default: '' }
       cloud-zone: { type: string, default: '' }
+      stockout-wait-seconds: { type: number, default: 300 }
     secrets:
       RUNNER_STATUS_TOKEN: { required: false }
       CLOUD_CREDENTIALS: { required: false }
@@ -74,6 +75,7 @@ jobs:
           RUNNER_INSTANCES: ${{ inputs.runner-instances }}
           CLOUD_PROJECT: ${{ inputs.cloud-project }}
           CLOUD_ZONE: ${{ inputs.cloud-zone }}
+          SPOT_WAIT_SECONDS: ${{ inputs.stockout-wait-seconds }}
           RUNNER_STATUS_TOKEN: ${{ secrets.RUNNER_STATUS_TOKEN }}
           CLOUD_CREDENTIALS: ${{ secrets.CLOUD_CREDENTIALS }}
           REPO_VISIBILITY: ${{ github.event.repository.visibility }}

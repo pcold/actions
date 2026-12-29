@@ -500,6 +500,7 @@ Gradle runs with `--build-cache`. The workflow saves the Gradle caches only on t
 | `runner-instances` | no | empty | Instance names to start, one on each line |
 | `cloud-project` | no | empty | Project that holds those instances |
 | `cloud-zone` | no | empty | Zone of those instances |
+| `stockout-wait-seconds` | no | `300` | Whole seconds to retry a start while the zone has no spot capacity. `0` tries each instance once. At most `540` takes effect: the pick job stops after 15 minutes, starts and waits get 12 of them, and the last 3 of those 12 are kept for the runner to come online. |
 
 ### Self-hosted runners
 
@@ -510,8 +511,8 @@ A public repository never uses a self-hosted runner, even if the caller sets `se
 On a private repository that opts in:
 
 1. If a runner with `self-hosted-label` is online, the Gradle job uses that label.
-2. If none is online and `may-start` is true, the job starts a listed instance only when that instance is already spot. It never creates a standard VM, and it never starts a VM that is not spot.
-3. If no spot runner comes online, the Gradle job falls back to `ubuntu-latest`. The pick-runner step writes a warning and a job summary that it did. If the pick job fails before it chooses, Gradle still runs on `ubuntu-latest` and writes that warning.
+2. If none is online and `may-start` is true, the job starts a listed instance only when that instance is already spot. It never creates a standard VM, and it never starts a VM that is not spot. If the zone has no spot capacity, the job tries again every 20 seconds until `stockout-wait-seconds` is over. The listed instances share that time. Any other start error is not retried. The job does not wait for capacity if another listed spot instance is `RUNNING`, `PROVISIONING`, or `STAGING`. It waits for that instance's runner instead.
+3. If no spot runner comes online, the Gradle job falls back to `ubuntu-latest`. The pick-runner step writes a warning and a job summary that it did, and names the instances that had no spot capacity. If the pick job fails before it chooses, Gradle still runs on `ubuntu-latest` and writes that warning.
 
 The pick runs before the `docs-paths` decision, so a documentation-only change can still start a spot instance when `self-hosted` and `may-start` are true.
 
@@ -534,7 +535,7 @@ jobs:
       CLOUD_CREDENTIALS: ${{ secrets.CLOUD_CREDENTIALS }}
 ```
 
-The workflow starts each stopped instance only if it is spot, then waits until a runner named like that instance is online. `self-hosted-label` is optional and defaults to `self-hosted`. It must match the label used for `gradle-ci.yml`. A public repository skips the start. These workflows never stop an instance.
+The workflow starts each stopped instance only if it is spot, then waits up to 3 minutes until a runner named like that instance is online. If the zone has no spot capacity, it goes on to the next instance and tries the missing ones again every 20 seconds for up to 5 minutes. Both waits fit in the job's 15 minutes, so a red run names each instance that did not start or whose runner did not come online. `self-hosted-label` is optional and defaults to `self-hosted`. It must match the label used for `gradle-ci.yml`. A public repository skips the start. These workflows never stop an instance.
 
 ### Workflow output
 
