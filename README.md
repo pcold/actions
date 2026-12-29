@@ -116,7 +116,7 @@ A push that only merges the base branch needs no new review. The `Review verdict
 - The head is a merge of two commits. The first parent has the verdict `CLEAN`, or `PROCEED WITH JUSTIFICATIONS` with every review thread resolved. If the first parent is itself such a merge, the job checks it in the same way, back to the reviewed commit.
 - The second parent is on the base branch.
 - The reviewed commit still forks from the base branch where it did at the review.
-- The merge has no conflict, and its files are exactly what git merges by itself.
+- The merge has no conflict, and its files are exactly what git merges by itself. The `merge` rules in `.gitattributes` do not count, because `merge=union` settles a conflict without a word.
 - The lines that the pull request changes, compared with its merge base, are the same at the head as at the first parent.
 
 The check then passes, `review/verdict` is a success, and the summary comment's heading is the verdict and its origin, such as `CLEAN (carried from <parent> across merge-only <head>)`, with the review collapsed below it. In any other case the check fails, and its message says why the verdict does not carry.
@@ -126,7 +126,7 @@ The check then passes, `review/verdict` is a success, and the summary comment's 
 - **After you resolve the last thread,** run the failed check again.
 - **[`Review at head`](#require-a-review-at-the-head) does not accept a carried verdict.** It still asks for a review of the new head.
 
-To make the same check of a merge elsewhere, run the script in a checkout with the full history. It needs Node 22.18 and git 2.39 or later, and no packages.
+To make the same check of a merge elsewhere, run the script in a checkout with the full history. It needs Node 22.18 and git 2.43 or later, and no packages.
 
 ```sh
 node claude-review/src/verifyMerge.ts refs/remotes/origin/main HEAD

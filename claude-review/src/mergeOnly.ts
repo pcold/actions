@@ -1,5 +1,7 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 
+const EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904';
+
 export interface MergeCheck {
   readonly parent: string;
   readonly refusal?: string;
@@ -22,7 +24,7 @@ export function patchOf(base: string, head: string, cwd: string, ...flags: reado
 }
 
 function mergedTree(parents: readonly string[], cwd: string): string | undefined {
-  const args = ['merge-tree', '--write-tree', '--no-messages', ...parents];
+  const args = [`--attr-source=${EMPTY_TREE}`, 'merge-tree', '--write-tree', '--no-messages', ...parents];
   const { status, stdout, stderr } = spawnSync('git', args, { cwd, encoding: 'utf8', maxBuffer: Infinity });
   if (status !== 0 && status !== 1) {
     throw new Error(`git merge-tree failed for ${parents.join(' and ')}: ${stderr}`);

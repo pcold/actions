@@ -79,6 +79,26 @@ const UNREVIEWED: Record<string, readonly [push: (pull: Pull) => unknown, refusa
     },
     /settles a conflict/,
   ],
+  'a conflict that .gitattributes tells git to settle with both sides': [
+    (pull) => {
+      pull.advanceBase({ '.gitattributes': '*.txt merge=union\n', 'e.txt': 'load\nsave\n' });
+      pull.merge();
+      pull.commit({ 'e.txt': 'load\nauthorize\nsave\n' });
+      pull.advanceBase({ 'e.txt': 'load\ngrant\nsave\n' });
+      return pull.merge();
+    },
+    /settles a conflict/,
+  ],
+  'a conflict settled by hand as a new rule in .gitattributes would': [
+    (pull) => {
+      pull.advanceBase({ 'e.txt': 'load\nsave\n' });
+      pull.merge();
+      pull.commit({ 'e.txt': 'load\nauthorize\nsave\n' });
+      pull.advanceBase({ '.gitattributes': '*.txt merge=union\n', 'e.txt': 'load\ngrant\nsave\n' });
+      return pull.merge({ 'e.txt': 'load\nauthorize\ngrant\nsave\n' });
+    },
+    /settles a conflict/,
+  ],
   'a merge of a base that made the same change': [
     (pull) => {
       pull.advanceBase({ 'a.txt': text({ 15: 'ours' }), 'c.txt': 'new\n' });
