@@ -10,7 +10,7 @@ This action reviews a pull request with the Claude Agent SDK. It checks the diff
 - `PROCEED WITH JUSTIFICATIONS`: the worst finding is `NEEDS JUSTIFICATION`.
 - `CLEAN`: there are no findings, or every finding is a `NIT` and `nits-block` is `false`.
 
-The verdict does not set the review job's status. A review that ends in `BLOCK` passes that job. A review that does not finish fails it. NITs never fail the review check. The [verdict check](#verdict-check) fails on `BLOCK`. The [head-review gate](#require-a-review-at-the-head) fails a covering review that has blocking findings: a `DEFECT`, a `NEEDS JUSTIFICATION`, or a `NIT` when `nits-block` is `true`.
+The verdict does not set the status of the `Claude review` job. A review that ends in `BLOCK` passes that job. A review that does not finish fails it. NITs never fail the review check. The [verdict check](#verdict-check) fails on `BLOCK`. The [head-review gate](#require-a-review-at-the-head) fails a covering review that has blocking findings: a `DEFECT`, a `NEEDS JUSTIFICATION`, or a `NIT` when `nits-block` is `true`.
 
 ### What it guards against
 
@@ -102,9 +102,9 @@ The review's check is named `review / Claude review`, and the verdict's is `revi
 After every review, even a skipped, failed, or cancelled one, a last job named `Review verdict` reads the verdict in the summary comment. It passes only if that verdict is `CLEAN` or `PROCEED WITH JUSTIFICATIONS`, and is for the current head commit. It covers every pull request, high-risk or not. To make a `BLOCK` stop a merge, require `review / Review verdict`.
 
 - **Every push needs a verdict of its own.** After a push that starts no review, the check fails until someone adds `re-review`, even if the last verdict is `CLEAN` or the push only merges the base branch. A change of the base branch does not reset the verdict. Require [`head-review / Review at head`](#require-a-review-at-the-head) too if that matters to you.
-- **The limit of two reviews never passes.** If the last verdict is then `BLOCK` or for an older head, the check fails, and says that no push starts another review. [`mark-ready.yml`](#mark-a-draft-ready) also returns the pull request to draft. The `verdict` job cannot, because GitHub asks for `contents: write` to do so, and callers of this workflow do not grant it.
+- **Reaching the limit of two reviews does not make the check pass.** If the last verdict is then `BLOCK` or for an older head, the check fails, and says that no push starts another review. [`mark-ready.yml`](#mark-a-draft-ready) also returns the pull request to draft. The `verdict` job cannot, because GitHub asks for `contents: write` to do so, and callers of this workflow do not grant it.
 - **The failure names the open `DEFECT` threads.** It leaves out the threads that [`resolve-stale-threads.yml`](#resolve-stale-threads) would resolve. A fixed `DEFECT` stays in the list if someone replied to it, or if another finding in its file still stands. It cannot list a `DEFECT` on a line outside the diff, because that is an ordinary comment.
-- **A new review clears the verdict.** While it runs, and if it does not finish, the check fails.
+- **A new review clears the verdict, but the check waits for it.** Until that review ends, the check keeps its earlier result at the same head, and is missing at a new head. A pull request that passed can thus still merge during a `re-review`. If the review does not finish, or another event such as `edited` runs the check in the meantime, the check fails.
 - **A Dependabot pull request fails** until someone adds `re-review`.
 - **A failure also fails the `review` job of your workflow.** A job with `needs: review` is then skipped, unless its `if` has a function such as `!cancelled()`. If you call `resolve-stale-threads.yml`, add the `if` line from [Optional checks](#optional-checks). Without it, stale threads stay open until a verdict passes.
 
