@@ -178,6 +178,13 @@ test('a merge of the base alone is merge-only, even close to the lines of the di
   assert.deepEqual(checkMerge('main', head, pull.directory), { parent: pull.reviewed });
 });
 
+test('a merge of the base alone is merge-only in a file that .gitattributes leaves out of diffs', (context) => {
+  const pull = pullRequest(context);
+  const parent = pull.commit({ '.gitattributes': '*.txt -diff\n' });
+  pull.advanceBase({ 'a.txt': text({ 2: 'theirs' }) });
+  assert.deepEqual(checkMerge('main', pull.merge(), pull.directory), { parent });
+});
+
 test('the script exits with 0 for a merge-only commit, 1 for any other, and 2 if it cannot tell', (context) => {
   const pull = pullRequest(context);
   pull.advanceBase({ 'c.txt': 'new\n' });

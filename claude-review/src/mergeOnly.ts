@@ -15,9 +15,10 @@ export function isAncestor(earlier: string, later: string, cwd: string): boolean
   return spawnSync('git', ['merge-base', '--is-ancestor', earlier, later], { cwd }).status === 0;
 }
 
-export function patchOf(base: string, head: string, cwd: string, ...flags: readonly string[]): string {
+export function patchOf(base: string, head: string, cwd: string, options: readonly string[] = [], context = 3): string {
   const plain = ['--no-ext-diff', '--no-textconv', '--no-color', '--no-renames', '--full-index'];
-  const args = ['diff', ...plain, '--ignore-submodules=none', ...flags, `${base}...${head}`];
+  const flags = [...plain, '--ignore-submodules=none', `--unified=${context}`];
+  const args = [...options, 'diff', ...flags, `${base}...${head}`];
   const input = execFileSync('git', args, { cwd, maxBuffer: Infinity });
   const [id = ''] = execFileSync('git', ['patch-id', '--verbatim'], { cwd, input, encoding: 'utf8' }).split(' ');
   return id;
@@ -57,7 +58,7 @@ export function checkMerge(base: string, head: string, cwd: string): MergeCheck 
   if (trees.some((tree) => tree !== committed)) {
     return { parent, refusal: `${commit} has an edit that the merge does not make.` };
   }
-  const [before, after] = [parent, commit].map((tip) => patchOf(base, tip, cwd, '--unified=0'));
+  const [before, after] = [parent, commit].map((tip) => patchOf(base, tip, cwd, [`--attr-source=${EMPTY_TREE}`], 0));
   return before === after
     ? { parent }
     : { parent, refusal: `The lines that differ from ${base} are not the same at ${commit} as at ${parent}.` };
