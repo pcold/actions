@@ -4,8 +4,6 @@ set -euo pipefail
 
 hosted_label=${HOSTED_LABEL:-ubuntu-latest}
 self_hosted_label=${SELF_HOSTED_LABEL:-self-hosted}
-up_host=''
-offline_hosts=' '
 stockouts=''
 start_failure=''
 
@@ -104,42 +102,6 @@ start_spot() {
   return 1
 }
 
-other_host_up() {
-  local candidate status
-  while read -r candidate; do
-    if [[ -z $candidate || $candidate == "$1" || $offline_hosts == *" ${candidate} "* ]]; then
-      continue
-    fi
-    if status=$(spot_status "$candidate") && is_up "$status"; then
-      up_host=$candidate
-      return 0
-    fi
-  done <<< "$RUNNER_INSTANCES"
-  return 1
-}
-
-start_or_route() {
-  local instance=$1 result
-  while true; do
-    result=0
-    start_spot "$instance" || result=$?
-    if ((result != 2)); then
-      up_host=$instance
-      return "$result"
-    fi
-    if other_host_up "$instance"; then
-      echo "Waiting for ${up_host} instead of spot capacity."
-      stockouts+=" ${start_failure}"
-      return 0
-    fi
-    if ((SECONDS + ${SPOT_SLEEP:-20} >= STOCKOUT_DEADLINE)); then
-      stockouts+=" ${start_failure}"
-      return 1
-    fi
-    sleep "${SPOT_SLEEP:-20}"
-  done
-}
-
 wait_online() {
   local deadline=$((SECONDS + ${WAIT_SECONDS:-180}))
   if [[ -n ${START_DEADLINE:-} && $START_DEADLINE -lt $deadline ]]; then
@@ -175,7 +137,7 @@ wait_named() {
 }
 
 start_one() {
-  local instance
+  local instance result stocked_out pending=${RUNNER_INSTANCES:-}
   if [[ -z ${CLOUD_CREDENTIALS:-} || -z ${CLOUD_PROJECT:-} || -z ${CLOUD_ZONE:-} || -z ${RUNNER_INSTANCES:-} ]]; then
     return 1
   fi
@@ -190,21 +152,30 @@ start_one() {
   if ((STOCKOUT_DEADLINE > latest)); then
     STOCKOUT_DEADLINE=$latest
   fi
-  while read -r instance; do
-    if [[ -z $instance || $offline_hosts == *" ${instance} "* ]]; then
-      continue
-    fi
-    if ((SECONDS >= START_DEADLINE)); then
-      return 1
-    fi
-    if start_or_route "$instance"; then
-      if wait_online; then
+  while true; do
+    stocked_out=''
+    stockouts=''
+    while read -r instance; do
+      [[ -z $instance ]] && continue
+      if ((SECONDS >= START_DEADLINE)); then
+        return 1
+      fi
+      result=0
+      start_spot "$instance" || result=$?
+      if ((result == 0)) && wait_online; then
         return 0
       fi
-      offline_hosts+="${up_host} "
+      if ((result == 2)); then
+        stocked_out+="${instance}"$'\n'
+        stockouts+=" ${start_failure}"
+      fi
+    done <<< "$pending"
+    pending=$stocked_out
+    if [[ -z $pending ]] || ((SECONDS + ${SPOT_SLEEP:-20} >= STOCKOUT_DEADLINE)); then
+      return 1
     fi
-  done <<< "$RUNNER_INSTANCES"
-  return 1
+    sleep "${SPOT_SLEEP:-20}"
+  done
 }
 
 pick() {

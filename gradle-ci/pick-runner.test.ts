@@ -111,8 +111,12 @@ ${Object.entries(pick.others ?? {})
   .map(
     ([name, state]) => `
       if [[ $* == *'instances describe ${name} '* ]]; then
-        echo up >> ${JSON.stringify(started)}
+        ${state === 'TERMINATED' ? ':' : `echo up >> ${JSON.stringify(started)}`}
         printf '%s\\n' '{"status":"${state}","scheduling":{"provisioningModel":"SPOT"}}'
+        exit 0
+      fi
+      if [[ $* == *'instances start ${name} '* ]]; then
+        echo started >> ${JSON.stringify(started)}
         exit 0
       fi`,
   )
@@ -392,23 +396,33 @@ test('a stockout is not waited on while another listed host is up', (context) =>
     assert.equal(result.label, 'self-hosted');
     assert.equal(countStarts(result.gcloud), 1);
     assert.equal(countStarts(result.gcloud, 'runner-b'), 0);
-    assert.doesNotMatch(result.sleeps, /20/);
-    assert.match(result.log, /Waiting for runner-b/);
+    assert.equal(result.sleeps, '');
+    assert.match(result.log, /runner-b is already up/);
     assert.doesNotMatch(result.gcloud, /STANDARD/);
   }
 });
 
-test('a host whose runner stays offline does not end the stockout wait of the next one', (context) => {
-  const result = runPick(context, {
-    ...stockedOut,
-    refusals: 1000,
-    startOnline: false,
-    others: { 'runner-b': 'RUNNING' },
-    env: { RUNNER_INSTANCES: 'runner-b\nrunner-a', SPOT_WAIT_SECONDS: '2', SPOT_SLEEP: '0' },
-  });
-  assert.equal(result.label, 'ubuntu-latest', result.log);
-  assert.ok(countStarts(result.gcloud) > 1, result.gcloud);
-  assert.match(result.reason ?? '', /runner-a did not start: no spot capacity/);
+test('a stockout does not delay the start of another listed host', (context) => {
+  const result = runPick(context, { ...stockedOut, refusals: 1000, others: { 'runner-b': 'TERMINATED' } });
+  assert.equal(result.label, 'self-hosted', result.log);
+  assert.equal(countStarts(result.gcloud), 1);
+  assert.equal(countStarts(result.gcloud, 'runner-b'), 1);
+  assert.equal(result.sleeps, '');
+});
+
+test('a host whose runner stays offline does not end the stockout wait, whatever the order', (context) => {
+  for (const instances of ['runner-b\nrunner-a', 'runner-a\nrunner-b']) {
+    const result = runPick(context, {
+      ...stockedOut,
+      refusals: 1000,
+      startOnline: false,
+      others: { 'runner-b': 'RUNNING' },
+      env: { RUNNER_INSTANCES: instances, SPOT_WAIT_SECONDS: '2', SPOT_SLEEP: '0' },
+    });
+    assert.equal(result.label, 'ubuntu-latest', result.log);
+    assert.ok(countStarts(result.gcloud) > 1, result.gcloud);
+    assert.match(result.reason ?? '', /runner-a did not start: no spot capacity/);
+  }
 });
 
 test('the waits of the pick and of the keepalive fit in their jobs', () => {
