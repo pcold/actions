@@ -7,8 +7,9 @@ import type { TestContext } from 'node:test';
 
 import { historyLine, recordLine, repository, runWithoutPackages } from './fixtures.ts';
 import type { Repository } from './fixtures.ts';
+import { patchOf } from './mergeOnly.ts';
 import type { CompletedReview } from './review.ts';
-import { changedSince, decideTurn, patchOf } from './turn.ts';
+import { changedSince, decideTurn } from './turn.ts';
 import type { Turn, TurnInput } from './turn.ts';
 
 const head = 'b'.repeat(40);

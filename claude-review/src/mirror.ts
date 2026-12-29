@@ -16,7 +16,9 @@ function statusNow(): typeof pending {
   if (pullTips(pull).requested || isReviewing(checksAt(head))) {
     return pending;
   }
-  const description = `${verdictAt(latest, head) ?? 'No review verdict'} at ${at}`;
+  const { carried } = latest;
+  const origin = carried?.to === head ? ` (carried from ${carried.from.slice(0, 7)})` : '';
+  const description = `${verdictAt(latest, head) ?? 'No review verdict'}${origin} at ${at}`;
   return { state: passesAt(latest, head) ? 'success' : 'failure', description };
 }
 

@@ -175,11 +175,18 @@ jobs:
     needs: review
     if: always()
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     permissions:
       contents: read
       pull-requests: write
     steps:
+      - name: Check out the pull request
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          path: pull-request
+          persist-credentials: false
       - name: Check out the action
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -192,8 +199,10 @@ jobs:
           node-version: '24'
           package-manager-cache: false
       - name: Require a passing verdict at the head
+        working-directory: pull-request
         env:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE: origin/${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node .claude-review-action/claude-review/src/judge.ts
+        run: node "$GITHUB_WORKSPACE/.claude-review-action/claude-review/src/judge.ts"

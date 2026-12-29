@@ -4,6 +4,7 @@ import { accessSync, writeFileSync } from 'node:fs';
 import { query } from '@anthropic-ai/claude-agent-sdk';
 import type { SDKMessage } from '@anthropic-ai/claude-agent-sdk';
 
+import { patchOf } from './mergeOnly.ts';
 import {
   annotation,
   composeSummary,
@@ -20,7 +21,6 @@ import {
 import type { CompletedReview, Outcome } from './review.ts';
 import { forkPointOf, highRiskReasons, riskRulesFrom } from './risk.ts';
 import { PAYERS, required, signInFrom, withInputs, writeIdentityToken } from './signIn.ts';
-import { patchOf } from './turn.ts';
 
 const environment = withInputs(process.env);
 const signIn = signInFrom(environment);

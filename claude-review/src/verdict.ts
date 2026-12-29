@@ -1,3 +1,4 @@
+import type { MergeCheck } from './mergeOnly.ts';
 import { historyOf, severityPrefix, verdictAt } from './review.ts';
 import type { LatestReview } from './review.ts';
 import { POSTER, staleThreads } from './staleThreads.ts';
@@ -13,6 +14,7 @@ export interface VerdictInput {
   readonly currentHead: string;
   readonly requested: boolean;
   readonly latest: LatestReview;
+  readonly refusal?: string;
   readonly readThreads: () => readonly Thread[];
 }
 
@@ -23,6 +25,33 @@ export interface VerdictResult {
 
 export function passesAt(latest: LatestReview, head: string): boolean {
   return READY_VERDICTS.includes(verdictAt(latest, head) ?? '');
+}
+
+export interface Carry {
+  readonly latest: LatestReview;
+  readonly refusal?: string;
+}
+
+export function carryVerdict(
+  latest: LatestReview,
+  head: string,
+  readMerge: () => MergeCheck,
+  readThreads: VerdictInput['readThreads'],
+): Carry {
+  if (passesAt(latest, head) || !READY_VERDICTS.includes(latest.verdict ?? '')) {
+    return { latest };
+  }
+  const { parent, refusal } = readMerge();
+  if (refusal) {
+    return { latest, refusal };
+  }
+  if (!passesAt(latest, parent)) {
+    return { latest, refusal: `Its first parent ${parent} has no passing verdict.` };
+  }
+  if (latest.verdict !== 'CLEAN' && readThreads().some(({ resolved }) => !resolved)) {
+    return { latest, refusal: `The verdict is ${latest.verdict}, and a review thread is unresolved.` };
+  }
+  return { latest: { ...latest, carried: { from: parent, to: head } } };
 }
 
 export function isAtCap({ last }: LatestReview): boolean {
@@ -38,9 +67,12 @@ function openDefects(threads: readonly Thread[], { last }: LatestReview, head: s
     .map(({ path, opening }) => `${path}: ${opening.slice(prefix.length).split('\n')[0]}`);
 }
 
-function stateOf({ last, verdict }: LatestReview, head: string): string {
+function stateOf({ last, verdict, carried }: LatestReview, head: string): string {
   if (!last) {
     return 'No completed review is recorded.';
+  }
+  if (carried?.to === head) {
+    return `The review verdict is ${verdict}, carried from ${carried.from} across merge-only ${head}.`;
   }
   if (last.head !== head) {
     const given = verdict === undefined ? '' : ` with the verdict ${verdict}`;
@@ -51,7 +83,8 @@ function stateOf({ last, verdict }: LatestReview, head: string): string {
     : `The review verdict is ${verdict} at ${head}.`;
 }
 
-export function judgeVerdict({ head, currentHead, requested, latest, readThreads }: VerdictInput): VerdictResult {
+export function judgeVerdict(input: VerdictInput): VerdictResult {
+  const { head, currentHead, requested, latest, refusal, readThreads } = input;
   if (currentHead !== head) {
     const message = `The head is now ${currentHead}, not ${head}. The run for ${currentHead} judges it.`;
     return { passes: false, message };
@@ -66,6 +99,7 @@ export function judgeVerdict({ head, currentHead, requested, latest, readThreads
   const defects = openDefects(readThreads(), latest, head);
   const message = [
     state,
+    ...(refusal ? [`The verdict does not carry to the head. ${refusal}`] : []),
     ...(isAtCap(latest) ? [`The limit of ${REVIEW_CAP} reviews is reached, so no push starts another.`] : []),
     'Fix the findings that block it, if any. Then add the re-review label, unless a push already started a review.',
     'Open DEFECT threads, besides any comment on a line outside the diff:',
