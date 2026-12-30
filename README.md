@@ -79,7 +79,7 @@ When a pull request is opened, reopened, or pushed to, a first job named `Decide
    - `no-progress`: the last review did not find fewer `DEFECT`s than the review before it.
 4. If the diff changed since the last review, it starts another. Otherwise, it starts none.
 
-The first review has no review before it, so only a later one can stop the reviews for `repeated-defect` or `no-progress`. Every review covers the whole diff. After a stop, only the `re-review` label starts a review, apart from the merge in rule 2. The [`Review verdict`](#verdict-check) check names the rule.
+The first review has no review before it, so only a later one can stop the reviews for `repeated-defect` or `no-progress`. The prompt tells the agent not to report an earlier `DEFECT` again if the pull request's description defers or declines it with a reason. A reply in its thread, or resolving the thread, is not enough. Every review covers the whole diff. After a stop, only the `re-review` label starts a review, apart from the merge in rule 2. The [`Review verdict`](#verdict-check) check names the rule.
 
 The diff counts as unchanged after a rebase that keeps it as it was, and after a push that only merges the base branch. In such a merge, the conflicting lines of each file must all come from one side, and the rest must be what git merges by itself. Any other edit in the merge counts as a change.
 
@@ -303,7 +303,7 @@ It resolves nothing if no completed review covers the head, or if the pull reque
 It also returns an open pull request to draft when all of these are true:
 
 - The `Review verdict` check failed at this head. If you use the action without the reusable workflow, that check does not exist, and the pull request stays as it is.
-- [A rule stopped the reviews](#when-it-reviews), so no push starts another, except a merge that settles a conflict.
+- [A rule stopped the reviews](#when-it-reviews), so no push starts another. The exception is a [merge that settles a conflict](#review-a-merge-that-settles-a-conflict), after a review without a `DEFECT` and below the ceiling.
 - The last verdict is `BLOCK`, is for an older head and was not carried to this one, or was cleared by a review that did not finish.
 - No review of this head is running.
 
