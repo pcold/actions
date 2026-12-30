@@ -4,7 +4,25 @@ import { git, isAncestor, patchOf } from './mergeOnly.ts';
 import { historyOf } from './review.ts';
 import type { CompletedReview } from './review.ts';
 
-export const REVIEW_CAP = 2;
+export const REVIEW_CEILING = 5;
+
+export function stopOf(last: CompletedReview): string | undefined {
+  const { reviews, progress } = historyOf(last);
+  if (reviews >= REVIEW_CEILING) {
+    return `ceiling: ${reviews} reviews are done, and the ceiling is ${REVIEW_CEILING}`;
+  }
+  if (progress === 'repeated-defect') {
+    return `repeated-defect: the review of ${last.head} found a DEFECT that an earlier review had reported`;
+  }
+  return progress === 'no-progress'
+    ? `no-progress: the review of ${last.head} did not find fewer DEFECTs than the one before it`
+    : undefined;
+}
+
+export function mayReviewConflict(last: CompletedReview): boolean {
+  const { reviews, defects } = historyOf(last);
+  return reviews < REVIEW_CEILING && defects === 0;
+}
 
 export interface TurnInput {
   readonly forced: boolean;
@@ -34,20 +52,16 @@ export function decideTurn(input: TurnInput): Turn {
     return { decision: 'review', reason: 'no completed review is recorded' };
   }
   const decision = reopened && last.head !== head ? 'hold' : 'skip';
-  const { reviews, defect } = historyOf(last);
-  const capped = reviews >= REVIEW_CAP;
-  if ((capped || !defect) && settlesConflict(last)) {
+  if (mayReviewConflict(last) && settlesConflict(last)) {
     const reason = `only merges of the base follow the review of ${last.head}, and one settles a conflict`;
     return { decision: 'review', reason };
   }
-  if (capped) {
-    return { decision, reason: `${reviews} reviews are done, and the limit is ${REVIEW_CAP}` };
-  }
-  if (!defect) {
-    return { decision, reason: `the review of ${last.head} found no DEFECT` };
+  const stop = stopOf(last);
+  if (stop) {
+    return { decision, reason: stop };
   }
   return changedSince(last)
-    ? { decision: 'review', reason: `the review of ${last.head} found a DEFECT, and the diff changed since` }
+    ? { decision: 'review', reason: `the diff changed since the review of ${last.head}, and no rule stops a review` }
     : { decision, reason: `the diff is the one reviewed at ${last.head}, apart from merges of the base` };
 }
 

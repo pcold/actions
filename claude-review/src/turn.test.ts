@@ -8,19 +8,35 @@ import type { TestContext } from 'node:test';
 import { historyLine, recordLine, repository, runWithoutPackages } from './fixtures.ts';
 import type { Repository } from './fixtures.ts';
 import { patchOf } from './mergeOnly.ts';
-import type { CompletedReview } from './review.ts';
+import { nextHistory } from './review.ts';
+import type { CompletedReview, Finding, Progress } from './review.ts';
 import { changedSince, decideTurn } from './turn.ts';
 import type { Turn, TurnInput } from './turn.ts';
 
 const head = 'b'.repeat(40);
 const earlier = 'a'.repeat(40);
 
-function reviewed(reviews: number, defect: boolean): CompletedReview {
-  const history = { reviews, defect, patch: '' };
-  return { head: earlier, forkPoint: earlier, standingPaths: [], blocking: defect, history };
+function reviewed(reviews: number, defects: number, progress?: Progress): CompletedReview {
+  const history = { reviews, defects, patch: '', ...(progress && { progress }) };
+  return { head: earlier, forkPoint: earlier, standingPaths: [], blocking: defects > 0, history };
 }
 
-function decide(input: Partial<TurnInput>): Turn['decision'] {
+function defectsOf(count: number, marks: Partial<Finding> = {}): readonly Finding[] {
+  return Array.from({ length: count }, (_, index) => {
+    const finding = { path: 'a.ts', line: index + 1, severity: 'DEFECT', body: 'Wrong.', posted: false } as const;
+    return index === 0 ? { ...finding, ...marks } : finding;
+  });
+}
+
+function reviewsOf(...rounds: readonly (readonly Finding[])[]): CompletedReview {
+  const [last] = rounds.reduce<readonly CompletedReview[]>(([before], findings) => {
+    return [{ ...reviewed(1, 0), history: nextHistory(before, findings, '') }];
+  }, []);
+  assert.ok(last);
+  return last;
+}
+
+function turnOf(input: Partial<TurnInput>): Turn {
   return decideTurn({
     forced: false,
     reopened: false,
@@ -30,7 +46,11 @@ function decide(input: Partial<TurnInput>): Turn['decision'] {
     changedSince: () => true,
     settlesConflict: () => false,
     ...input,
-  }).decision;
+  });
+}
+
+function decide(input: Partial<TurnInput>): Turn['decision'] {
+  return turnOf(input).decision;
 }
 
 test('the first push is reviewed, and so is any head while no review has completed', () => {
@@ -38,36 +58,77 @@ test('the first push is reviewed, and so is any head while no review has complet
   assert.equal(decide({ reopened: true }), 'review');
 });
 
-test('a fix push after a DEFECT is reviewed', () => {
-  assert.equal(decide({ readLastReview: () => reviewed(1, true) }), 'review');
-});
-
-test('a push after a CLEAN review is not', () => {
-  assert.equal(decide({ readLastReview: () => reviewed(1, false) }), 'skip');
-});
-
-test('a push after a DEFECT that leaves the diff as it was is not', () => {
-  assert.equal(decide({ readLastReview: () => reviewed(1, true), changedSince: () => false }), 'skip');
-});
-
-test('a third review does not start after an ordinary push', () => {
-  for (const reviews of [2, 3]) {
-    assert.equal(decide({ readLastReview: () => reviewed(reviews, true) }), 'skip');
-    assert.equal(decide({ reopened: true, readLastReview: () => reviewed(reviews, true) }), 'hold');
+test('a push that changes the diff is reviewed after the first review, whatever that review found', () => {
+  for (const defects of [0, 1, 3]) {
+    const readLastReview = () => reviewsOf(defectsOf(defects));
+    assert.equal(decide({ readLastReview }), 'review');
+    assert.equal(decide({ readLastReview, changedSince: () => false }), 'skip');
   }
 });
 
-test('a merge that settles a conflict is reviewed at the cap, after a CLEAN review, and at a reopened head', () => {
+test('a converging run is reviewed on each push until the ceiling', () => {
+  const rounds = [4, 3, 2, 1, 0].map((count) => defectsOf(count));
+  for (const reviews of [1, 2, 3, 4]) {
+    assert.equal(decide({ readLastReview: () => reviewsOf(...rounds.slice(0, reviews)) }), 'review', `${reviews}`);
+  }
+  const last = reviewsOf(...rounds);
+  assert.match(turnOf({ readLastReview: () => last }).reason, /^ceiling: 5 reviews are done/);
+});
+
+function assertStopped(last: CompletedReview, rule: RegExp): void {
+  const readLastReview = () => last;
+  const { decision, reason } = turnOf({ readLastReview });
+  assert.equal(decision, 'skip');
+  assert.match(reason, rule);
+  assert.equal(decide({ readLastReview, reopened: true }), 'hold');
+  assert.equal(decide({ readLastReview, forced: true }), 'review');
+}
+
+test('a DEFECT that an earlier review reported stops the reviews, even if the count dropped', () => {
+  for (const marks of [{ posted: true }, { repeated: true }]) {
+    assertStopped(reviewsOf(defectsOf(3), defectsOf(1, marks)), /^repeated-defect: /);
+  }
+});
+
+test('a DEFECT count that is flat or grows stops the reviews', () => {
+  for (const counts of [[2, 2], [2, 3], [3, 1, 1], [0, 0], [0, 1]]) {
+    assertStopped(reviewsOf(...counts.map((count) => defectsOf(count))), /^no-progress: /);
+  }
+});
+
+test('an earlier finding that is no DEFECT does not stop the reviews', () => {
+  const [nit] = defectsOf(1, { severity: 'NIT', posted: true, repeated: true });
+  assert.ok(nit);
+  assert.equal(decide({ readLastReview: () => reviewsOf(defectsOf(2), [nit, ...defectsOf(1)]) }), 'review');
+});
+
+test('the ceiling stops the reviews whatever the progress, and only the label goes past it', () => {
+  for (const reviews of [5, 6]) {
+    for (const progress of ['progress', 'no-progress', 'repeated-defect', undefined] as const) {
+      assertStopped(reviewed(reviews, 1, progress), new RegExp(`^ceiling: ${reviews} reviews`));
+    }
+  }
+});
+
+test('a review that the label forced lets the next push go on if the count dropped', () => {
+  assertStopped(reviewsOf(defectsOf(2), defectsOf(2)), /^no-progress/);
+  assert.equal(decide({ readLastReview: () => reviewsOf(defectsOf(2), defectsOf(2), defectsOf(1)) }), 'review');
+});
+
+test('a merge that settles a conflict is reviewed below the ceiling after a review without a DEFECT', () => {
   const settlesConflict = () => true;
-  for (const last of [reviewed(1, false), reviewed(2, false), reviewed(2, true), reviewed(3, true)]) {
+  for (const last of [reviewed(1, 0, 'progress'), reviewed(4, 0, 'no-progress'), reviewed(2, 0)]) {
     assert.equal(decide({ readLastReview: () => last, settlesConflict }), 'review');
     assert.equal(decide({ reopened: true, readLastReview: () => last, settlesConflict }), 'review');
   }
+  for (const last of [reviewed(5, 0, 'progress'), reviewed(2, 1, 'no-progress'), reviewed(2, 1, 'repeated-defect')]) {
+    assert.equal(decide({ readLastReview: () => last, settlesConflict }), 'skip');
+  }
 });
 
-test('a merge that settles a conflict with one side leaves the second review for the fix of a DEFECT', () => {
+test('a merge that settles a conflict with one side leaves the next review for the fix of a DEFECT', () => {
   const input = { changedSince: () => false, settlesConflict: () => true };
-  assert.equal(decide({ readLastReview: () => reviewed(1, true), ...input }), 'skip');
+  assert.equal(decide({ readLastReview: () => reviewed(1, 1), ...input }), 'skip');
 });
 
 test('the label forces a review, and nothing else is read', () => {
@@ -83,16 +144,19 @@ test('a run that the pull request has moved past is held, even with the label, a
 });
 
 test('a pull request reopened at a head without a review is held, and one reopened at a reviewed head is not', () => {
-  const readLastReview = () => reviewed(1, false);
+  const readLastReview = () => reviewed(2, 0, 'no-progress');
   assert.equal(decide({ reopened: true, readLastReview }), 'hold');
   assert.equal(decide({ reopened: true, head: earlier, readLastReview }), 'skip');
 });
 
-test('a record from before histories counts as one review with a DEFECT, unless it says that nothing blocks', () => {
-  const { history: _history, blocking: _blocking, ...last } = reviewed(1, true);
-  assert.equal(decide({ readLastReview: () => last }), 'review');
-  assert.equal(decide({ readLastReview: () => ({ ...last, blocking: true }) }), 'review');
-  assert.equal(decide({ readLastReview: () => ({ ...last, blocking: false }) }), 'skip');
+test('a record from before counts does not stop the reviews, and its unknown count is not compared', () => {
+  const { history: _history, blocking: _blocking, ...bare } = reviewed(1, 1);
+  for (const last of [bare, { ...bare, blocking: true }, reviewed(2, 1)]) {
+    assert.equal(decide({ readLastReview: () => last }), 'review');
+    assert.equal(nextHistory(last, defectsOf(2), '').progress, 'progress');
+    assert.equal(nextHistory(last, defectsOf(1, { repeated: true }), '').progress, 'repeated-defect');
+  }
+  assert.equal(nextHistory({ ...bare, blocking: false }, defectsOf(1), '').progress, 'no-progress');
 });
 
 const LINES = Array.from({ length: 30 }, (_, index) => `line ${index}`);
@@ -113,7 +177,7 @@ function pullRequest(context: TestContext): Pull {
   const fork = commit({ 'a.txt': text(), 'b.txt': text() });
   git('switch', '--quiet', '--create', 'topic');
   const reviewedHead = commit({ 'a.txt': text({ 15: 'ours' }) });
-  const history = { reviews: 1, defect: true, patch: patchOf('main', reviewedHead, directory) };
+  const history = { reviews: 1, defects: 1, patch: patchOf('main', reviewedHead, directory) };
   const last = { head: reviewedHead, forkPoint: fork, standingPaths: [], history };
   return {
     ...repo,
@@ -240,12 +304,17 @@ const GH = `case "$2" in
 esac
 `;
 
-function runDecide(context: TestContext, { directory, git, last }: Pull, reviews: number, environment: object = {}, moved?: string) {
+function runDecide(
+  context: TestContext,
+  { directory, git, last }: Pull,
+  line: string,
+  environment: object = {},
+  moved?: string,
+) {
   const outputs = mkdtempSync(join(tmpdir(), 'decide-output-'));
   context.after(() => rmSync(outputs, { recursive: true, force: true }));
   const HEAD_SHA = git('rev-parse', 'HEAD');
-  const history = historyLine(reviews, true, last.history?.patch ?? '');
-  const body = `<!-- claude-review -->\n${recordLine(last.head, last.forkPoint, [], true)}\n${history}\nDone.`;
+  const body = `<!-- claude-review -->\n${recordLine(last.head, last.forkPoint, [], true)}\n${line}\nDone.`;
   const GITHUB_OUTPUT = join(outputs, 'output');
   writeFileSync(GITHUB_OUTPUT, '');
   const { status, output } = runWithoutPackages(context, 'decide.ts', {
@@ -269,22 +338,25 @@ function runDecide(context: TestContext, { directory, git, last }: Pull, reviews
 
 test("the entry decides from the pull request's own record, and says why", (context) => {
   const pull = pullRequest(context);
-  assert.equal(runDecide(context, pull, 1).decision, 'decision=skip\n');
-  assert.equal(runDecide(context, pull, 2, { FORCED: 'true' }).decision, 'decision=review\n');
+  const patch = pull.last.history?.patch ?? '';
+  const first = historyLine(1, 2, patch, 'progress');
+  const flat = historyLine(2, 2, patch, 'no-progress');
+  assert.equal(runDecide(context, pull, first).decision, 'decision=skip\n');
+  assert.equal(runDecide(context, pull, flat, { FORCED: 'true' }).decision, 'decision=review\n');
   pull.commit({ 'a.txt': text({ 15: 'fixed' }) });
-  const fixed = runDecide(context, pull, 1);
+  const fixed = runDecide(context, pull, first);
   assert.deepEqual([fixed.status, fixed.decision], [0, 'decision=review\n'], fixed.output);
-  assert.match(fixed.output, /^Decision: review, because .* found a DEFECT/);
-  const third = runDecide(context, pull, 2);
+  assert.match(fixed.output, /^Decision: review, because the diff changed since the review of/);
+  const third = runDecide(context, pull, flat);
   assert.deepEqual([third.status, third.decision], [0, 'decision=skip\n'], third.output);
-  assert.match(third.output, /^Decision: skip, because 2 reviews are done/);
-  assert.equal(runDecide(context, pull, 2, { EVENT_ACTION: 'reopened' }).decision, 'decision=hold\n');
-  const late = runDecide(context, pull, 1, { FORCED: 'true' }, earlier);
+  assert.match(third.output, /^Decision: skip, because no-progress: /);
+  assert.equal(runDecide(context, pull, flat, { EVENT_ACTION: 'reopened' }).decision, 'decision=hold\n');
+  const late = runDecide(context, pull, first, { FORCED: 'true' }, earlier);
   assert.deepEqual([late.status, late.decision], [0, 'decision=hold\n'], late.output);
   assert.match(late.output, /^Decision: hold, because the head is now a{40}/);
 });
 
-const AT_THE_CAP: Record<string, readonly [push: (pull: Pull) => void, decision: string]> = {
+const AFTER_A_STOP: Record<string, readonly [push: (pull: Pull) => void, decision: string]> = {
   'a merge that blends a conflict': [(pull) => settle(pull, 'ours and theirs'), 'review'],
   'a merge that settles a conflict with the side of the pull request': [(pull) => settle(pull, 'ours'), 'review'],
   'a merge that settles a conflict with the side of the base': [(pull) => settle(pull, 'theirs'), 'review'],
@@ -338,20 +410,33 @@ const AT_THE_CAP: Record<string, readonly [push: (pull: Pull) => void, decision:
   ],
 };
 
-for (const [push, [run, decision]] of Object.entries(AT_THE_CAP)) {
-  test(`at the cap, ${push} gets the decision ${decision}`, (context) => {
+for (const [push, [run, decision]] of Object.entries(AFTER_A_STOP)) {
+  test(`after two reviews without a DEFECT, ${push} gets the decision ${decision}`, (context) => {
     const pull = pullRequest(context);
     run(pull);
-    const decided = runDecide(context, pull, 2);
+    const decided = runDecide(context, pull, historyLine(2, 0, pull.last.history?.patch ?? '', 'no-progress'));
     assert.deepEqual([decided.status, decided.decision], [0, `decision=${decision}\n`], decided.output);
   });
 }
 
+test('a push that only merges the base starts no review, whatever the progress', (context) => {
+  const pull = pullRequest(context);
+  advanceBase(pull, text({ 2: 'theirs' }));
+  pull.mergeBase();
+  const patch = pull.last.history?.patch ?? '';
+  for (const line of [historyLine(1, 2, patch, 'progress'), historyLine(2, 1, patch, 'progress')]) {
+    const { decision, output } = runDecide(context, pull, line);
+    assert.equal(decision, 'decision=skip\n', output);
+    assert.match(output, /apart from merges of the base/);
+  }
+});
+
 test('the review of a merge that settles a conflict is the only one for that head', (context) => {
   const pull = pullRequest(context);
   settle(pull, 'ours and theirs');
-  const first = runDecide(context, pull, 2);
+  const patch = pull.last.history?.patch ?? '';
+  const first = runDecide(context, pull, historyLine(2, 0, patch, 'no-progress'));
   assert.match(first.output, /^Decision: review, because only merges of the base follow .* settles a conflict/);
   const last = { ...pull.last, head: pull.git('rev-parse', 'HEAD') };
-  assert.equal(runDecide(context, { ...pull, last }, 3).decision, 'decision=skip\n');
+  assert.equal(runDecide(context, { ...pull, last }, historyLine(3, 0, patch, 'no-progress')).decision, 'decision=skip\n');
 });

@@ -5,11 +5,12 @@ import type { TestContext } from 'node:test';
 import { historyLine, recordLine, runWithoutPackages } from './fixtures.ts';
 import type { EntryRun } from './fixtures.ts';
 import { composeSummary } from './review.ts';
+import type { Progress } from './review.ts';
 
 const head = 'b'.repeat(40);
 const earlier = 'a'.repeat(40);
 const BOT = 'github-actions';
-const LIMIT = /The limit of 2 reviews is reached, so no push starts another, except a merge that settles a conflict/;
+const STOPPED = /Stopped by/;
 
 const GH = `case "$*" in
   *reviewThreads*) echo threads >> log; jq -r "\${@: -1}" threads ;;
@@ -26,13 +27,15 @@ interface Reviewed {
   readonly verdict?: string;
   readonly at?: string;
   readonly reviews?: number;
+  readonly progress?: Progress;
   readonly standing?: readonly string[];
   readonly text?: string;
 }
 
-function summary({ verdict = 'CLEAN', at = head, reviews = 1, standing = [], text }: Reviewed): readonly object[] {
+function summary(reviewed: Reviewed): readonly object[] {
+  const { verdict = 'CLEAN', at = head, reviews = 1, progress = 'progress', standing = [], text } = reviewed;
   const blocks = verdict === 'BLOCK';
-  const record = `${recordLine(at, earlier, standing, blocks)}\n${historyLine(reviews, blocks, '')}`;
+  const record = `${recordLine(at, earlier, standing, blocks)}\n${historyLine(reviews, blocks, '', progress)}`;
   const body = `<!-- claude-review -->\n${record}\n${text ?? `**Verdict: ${verdict}** at \`${at.slice(0, 7)}\``}`;
   return [{ id: 1, user: { login: 'github-actions[bot]' }, body }];
 }
@@ -67,7 +70,7 @@ function runJudge(
 
 test('a passing verdict at the head passes, whatever the number of reviews, and reads no thread', (context) => {
   for (const verdict of ['CLEAN', 'PROCEED WITH JUSTIFICATIONS']) {
-    for (const reviews of [1, 2, 3]) {
+    for (const reviews of [1, 2, 5]) {
       const { status, output, log } = runJudge(context, summary({ verdict, reviews }));
       assert.deepEqual([status, output, log], [0, `The review verdict is ${verdict} at ${head}.\n`, '']);
     }
@@ -91,21 +94,31 @@ const FAILS: Record<string, readonly [comments: readonly object[], reason: RegEx
 };
 
 for (const [state, [comments, reason]] of Object.entries(FAILS)) {
-  test(`${state} fails with one annotation, which mentions no limit`, (context) => {
+  test(`${state} fails with one annotation, which names no rule`, (context) => {
     const { status, output } = runJudge(context, comments);
     assert.equal(status, 1, output);
     assert.match(output, /^::error title=No passing verdict at head::.+\n$/);
     assert.match(output, reason);
     assert.match(output, /%0A- none\n$/);
-    assert.doesNotMatch(output, LIMIT);
+    assert.doesNotMatch(output, STOPPED);
   });
 }
 
-test('a BLOCK or a stale verdict fails at the cap, and the message says which push still starts a review', (context) => {
-  for (const reviewed of [{ verdict: 'BLOCK' }, { verdict: 'BLOCK', at: earlier }, { at: earlier }]) {
-    const { status, output } = runJudge(context, summary({ ...reviewed, reviews: 2 }));
-    assert.equal(status, 1, output);
-    assert.match(output, LIMIT);
+test('a failure names the rule that stopped the reviews, and which push still starts one', (context) => {
+  const rules: readonly (readonly [Reviewed, string])[] = [
+    [{ reviews: 2, progress: 'no-progress' }, 'no-progress'],
+    [{ reviews: 2, progress: 'repeated-defect' }, 'repeated-defect'],
+    [{ reviews: 5 }, 'ceiling'],
+    [{ reviews: 6, progress: 'no-progress' }, 'ceiling'],
+  ];
+  for (const [stopped, rule] of rules) {
+    for (const reviewed of [{ verdict: 'BLOCK' }, { verdict: 'BLOCK', at: earlier }, { at: earlier }]) {
+      const { status, output } = runJudge(context, summary({ ...reviewed, ...stopped }));
+      assert.equal(status, 1, output);
+      assert.ok(output.includes(`%0AStopped by ${rule}: `), output);
+      const conflicts = !('verdict' in reviewed) && rule !== 'ceiling';
+      assert.ok(output.includes(`another review${conflicts ? ', except a merge that settles a conflict' : ''}.%0A`), output);
+    }
   }
 });
 
@@ -156,7 +169,7 @@ function patched(context: TestContext, text: string, at = earlier): string {
 }
 
 test('a push flips the comment to STALE and collapses the review, a later push renames the head', (context) => {
-  const record = `<!-- claude-review -->\n${recordLine(earlier, earlier, [], false)}\n${historyLine(1, false, '')}\n`;
+  const record = `<!-- claude-review -->\n${recordLine(earlier, earlier, [], false)}\n${historyLine(1, false, '', 'progress')}\n`;
   const collapsed = `<details><summary>The review of aaaaaaa</summary>\n\n${REVIEW}\n\n</details>`;
   const stale = `### STALE (reviewed aaaaaaa, head is bbbbbbb)\n${collapsed}`;
   assert.equal(patched(context, REVIEW), record + stale);

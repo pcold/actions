@@ -10,6 +10,7 @@ import type { TestContext } from 'node:test';
 
 import { defaultInputs, historyLine, recordLine, repository } from './fixtures.ts';
 import { patchOf } from './mergeOnly.ts';
+import type { Progress } from './review.ts';
 
 interface Run {
   readonly status: number | null;
@@ -17,7 +18,7 @@ interface Run {
   /** The head's short SHA. */
   readonly head: string;
   readonly recordOf: (standingPaths: readonly string[], blocking?: boolean) => string;
-  readonly historyOf: (reviews: number, defect: boolean) => string;
+  readonly historyOf: (reviews: number, defects: number, progress?: Progress) => string;
   /** Each comment body the run sent to a `gh` that finds no earlier summary and accepts every write. */
   readonly sent: readonly string[];
   readonly messages: unknown;
@@ -36,12 +37,20 @@ async function runMain(
   const BASE_SHA = git('commit-tree', `${fork}^{tree}`, '-p', fork, '-m', 'Later');
   const HEAD_SHA = commit({ [added]: 'x\n' });
   writeFileSync(join(directory, 'sent'), '');
-  for (const [name, content] of Object.entries({ earlier: '', ...files })) {
+  for (const [name, content] of Object.entries({ earlier: '', threads: '', comments: '', ...files })) {
     writeFileSync(join(directory, name), content, { mode: 0o755 });
   }
   writeFileSync(
     join(directory, 'gh'),
-    `#!/usr/bin/env bash\ncase "$*" in *--jq*) cat "${directory}/earlier" ;; *) jq -c . >> "${directory}/sent" ;; esac\n`,
+    `#!/usr/bin/env bash
+cd "${directory}"
+case "$*" in
+  *reviewThreads*) jq -r "\${@: -1}" threads ;;
+  *DEFECT*--jq* | *--jq*DEFECT*) jq -r "\${@: -1}" comments ;;
+  *--jq*) cat earlier ;;
+  *) jq -c . >> sent ;;
+esac
+`,
   );
   chmodSync(join(directory, 'gh'), 0o755);
   const INPUTS = JSON.stringify({
@@ -79,7 +88,8 @@ async function runMain(
     output: chunks.join(''),
     head: HEAD_SHA.slice(0, 7),
     recordOf: (standingPaths, blocking) => recordLine(HEAD_SHA, fork, standingPaths, blocking),
-    historyOf: (reviews, defect) => historyLine(reviews, defect, patchOf(BASE_SHA, HEAD_SHA, directory)),
+    historyOf: (reviews, defects, progress = 'progress') =>
+      historyLine(reviews, defects, patchOf(BASE_SHA, HEAD_SHA, directory), progress),
     sent,
     messages: existsSync(join(directory, 'claude-review-messages.json'))
       ? JSON.parse(readFileSync(join(directory, 'claude-review-messages.json'), 'utf8'))
@@ -91,11 +101,13 @@ interface FakeApi {
   readonly environment: object;
   /** The model each request named. */
   readonly models: readonly string[];
+  readonly requests: readonly string[];
 }
 
 /** An Anthropic API whose model answers every request with this one content block. */
 async function fakeApi(context: TestContext, block: object, delta: object): Promise<FakeApi> {
   const models: string[] = [];
+  const requests: string[] = [];
   const server = createServer(async (request, response) => {
     const body = await text(request);
     if (!request.url?.startsWith('/v1/messages')) {
@@ -103,6 +115,7 @@ async function fakeApi(context: TestContext, block: object, delta: object): Prom
       return;
     }
     models.push(JSON.parse(body).model);
+    requests.push(body);
     const usage = { input_tokens: 1, output_tokens: 1 };
     const message = { id: 'm', type: 'message', role: 'assistant', model: 'claude-sonnet-5-6', content: [], usage };
     const stop_reason = 'text' in block ? 'end_turn' : 'tool_use';
@@ -122,7 +135,7 @@ async function fakeApi(context: TestContext, block: object, delta: object): Prom
   context.after(() => server.close());
   const address = server.address();
   assert.ok(address !== null && typeof address === 'object');
-  return { environment: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}` }, models };
+  return { environment: { ANTHROPIC_BASE_URL: `http://127.0.0.1:${address.port}` }, models, requests };
 }
 
 const running = (head: string): string => `<!-- claude-review -->\n**Review running** at \`${head}\``;
@@ -131,9 +144,9 @@ const SIGN_IN = 'Review auth: `sub` (Claude subscription)';
 test('a finished review replaces its running notice with the verdict its findings earn, sign-in last', async (context) => {
   const outcome = {
     findings: [
-      { path: 'a.ts', line: 3, severity: 'NIT', body: 'New.', posted: false, category: 'style' },
-      { path: 'b.ts', line: 9, severity: 'DEFECT', body: 'Still open.', posted: true, category: '' },
-      { path: 'b.ts', line: 12, severity: 'NIT', body: 'Still open too.', posted: true, category: 'docs' },
+      { path: 'a.ts', line: 3, severity: 'NIT', body: 'New.', posted: false, category: 'style', repeated: false },
+      { path: 'b.ts', line: 9, severity: 'DEFECT', body: 'Still open.', posted: true, category: '', repeated: true },
+      { path: 'b.ts', line: 12, severity: 'NIT', body: 'Still open too.', posted: true, category: 'docs', repeated: false },
     ],
     notes: 'All read.',
   };
@@ -147,7 +160,7 @@ test('a finished review replaces its running notice with the verdict its finding
   assert.equal(comment, '**NIT** [style] New.');
   assert.deepEqual(more, []);
   const verdict = `### Verdict: BLOCK at \`${head}\`\n\nAll read.\n\n**Verdict: BLOCK** at \`${head}\`\n`;
-  assert.ok(summary?.startsWith(`<!-- claude-review -->\n${recordOf(['b.ts'], true)}\n${historyOf(1, true)}\n${verdict}`), summary);
+  assert.ok(summary?.startsWith(`<!-- claude-review -->\n${recordOf(['b.ts'], true)}\n${historyOf(1, 1)}\n${verdict}`), summary);
   assert.ok(summary?.endsWith(`\n\n${SIGN_IN}`));
   assert.ok(output.includes(SIGN_IN), output);
   assert.doesNotMatch(output, /dummy-token/);
@@ -165,7 +178,7 @@ async function reviewOutcome(
 }
 
 function nit(line: number, category: string, posted = false): object {
-  return { path: 'a.ts', line, severity: 'NIT', body: `Nit ${line}.`, posted, category };
+  return { path: 'a.ts', line, severity: 'NIT', body: `Nit ${line}.`, posted, category, repeated: false };
 }
 
 test('a NIT-only review is CLEAN, records that it does not block, and tags each NIT', async (context) => {
@@ -190,7 +203,7 @@ test('a NIT-only review is CLEAN, records that it does not block, and tags each 
 
 test('a defect plus NITs is BLOCK and records that the review blocks', async (context) => {
   const { status, output, head, recordOf, sent } = await reviewOutcome(context, [
-    { path: 'a.ts', line: 3, severity: 'DEFECT', body: 'Wrong.', posted: false, category: '' },
+    { path: 'a.ts', line: 3, severity: 'DEFECT', body: 'Wrong.', posted: false, category: '', repeated: false },
     nit(4, 'style'),
   ]);
   assert.equal(status, 0, output);
@@ -199,13 +212,15 @@ test('a defect plus NITs is BLOCK and records that the review blocks', async (co
   assert.ok(summary?.includes(recordOf([], true)), summary ?? '');
 });
 
-for (const [name, history, reviews] of [
-  ['with a history', `\n${historyLine(1, true, 'c'.repeat(40))}`, 2],
-  ['from before histories', '', 2],
+for (const [name, history, progress] of [
+  ['with the DEFECT count', `\n${historyLine(1, 1, 'c'.repeat(40), 'progress')}`, 'progress'],
+  ['with no DEFECT', `\n${historyLine(1, 0, 'c'.repeat(40), 'progress')}`, 'no-progress'],
+  ['from before histories', '', 'progress'],
 ] as const) {
-  test(`a review after a record ${name} counts one more, and only a DEFECT is recorded as one`, async (context) => {
+  test(`a review after a record ${name} counts one more, records ${progress}, and counts only a DEFECT`, async (context) => {
     const block = { type: 'tool_use', id: 't', name: 'StructuredOutput', input: {} };
-    const findings = [{ path: 'a.ts', line: 3, severity: 'NEEDS JUSTIFICATION', body: 'Why?', posted: false, category: '' }];
+    const finding = { path: 'a.ts', line: 3, severity: 'NEEDS JUSTIFICATION', body: 'Why?', posted: false };
+    const findings = [{ ...finding, category: '', repeated: false }];
     const delta = { type: 'input_json_delta', partial_json: JSON.stringify({ findings, notes: 'All read.' }) };
     const { environment } = await fakeApi(context, block, delta);
     const record = recordLine('a'.repeat(40), 'f'.repeat(40), [], true);
@@ -213,9 +228,51 @@ for (const [name, history, reviews] of [
     const { status, output, recordOf, historyOf, sent } = await runMain(context, {}, environment, 'src/a.ts', { earlier });
     assert.equal(status, 0, output);
     assert.ok(sent[0]?.includes(`${record}${history}\n**Review running**`), sent[0] ?? '');
-    assert.ok(sent.at(-1)?.includes(`${recordOf([], true)}\n${historyOf(reviews, false)}\n`), sent.at(-1) ?? '');
+    assert.ok(sent.at(-1)?.includes(`${recordOf([], true)}\n${historyOf(2, 0, progress)}\n`), sent.at(-1) ?? '');
   });
 }
+
+function threadNode(login: string, body: string, isResolved: boolean): object {
+  return { id: 'T', isResolved, path: 'a.ts', comments: { nodes: [{ author: { login }, body, originalCommit: null }] } };
+}
+
+test('a review gets every DEFECT of the earlier ones, and one that comes back is recorded as repeated', async (context) => {
+  const block = { type: 'tool_use', id: 't', name: 'StructuredOutput', input: {} };
+  const finding = { path: 'a.ts', line: 3, severity: 'DEFECT', body: 'Back again.', category: '' };
+  const findings = [{ ...finding, posted: false, repeated: true }];
+  const delta = { type: 'input_json_delta', partial_json: JSON.stringify({ findings, notes: 'All read.' }) };
+  const { environment, requests } = await fakeApi(context, block, delta);
+  const nodes = [
+    threadNode('github-actions', '**DEFECT** Open one.', false),
+    threadNode('github-actions', '**DEFECT** Resolved one.', true),
+    threadNode('github-actions', '**NIT** [style] Thread nit.', false),
+    threadNode('someone', '**DEFECT** From a person.', false),
+  ];
+  const bot = { login: 'github-actions[bot]' };
+  const comments = [
+    { user: bot, body: '`b.ts:9` **DEFECT** Outside the diff.' },
+    { user: bot, body: '`b.ts:9` **NIT** [style] Outside nit.' },
+    { user: { login: 'someone' }, body: '`b.ts:9` **DEFECT** Quoted by a person.' },
+  ];
+  const record = recordLine('a'.repeat(40), 'f'.repeat(40), [], true);
+  const history = historyLine(1, 3, 'c'.repeat(40), 'progress');
+  const { status, output, historyOf, sent } = await runMain(context, {}, environment, 'src/a.ts', {
+    earlier: JSON.stringify({ id: 3, body: `<!-- claude-review -->\n${record}\n${history}\nOld.` }),
+    threads: JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } }),
+    comments: JSON.stringify(comments),
+  });
+  assert.equal(status, 0, output);
+  const prompt = requests.join('\n').replaceAll('\\', '');
+  for (const expected of [
+    '{"resolved":false,"text":"`a.ts` **DEFECT** Open one."}',
+    '{"resolved":true,"text":"`a.ts` **DEFECT** Resolved one."}',
+    '{"resolved":false,"text":"`b.ts:9` **DEFECT** Outside the diff."}',
+  ]) {
+    assert.ok(prompt.includes(expected), expected);
+  }
+  assert.doesNotMatch(prompt, /Thread nit|From a person|Outside nit|Quoted by a person/);
+  assert.ok(sent.at(-1)?.includes(historyOf(2, 1, 'repeated-defect')), sent.at(-1) ?? '');
+});
 
 test('a git that cannot make the patch ID costs the review a warning, not its verdict', async (context) => {
   const block = { type: 'tool_use', id: 't', name: 'StructuredOutput', input: {} };
@@ -225,7 +282,7 @@ test('a git that cannot make the patch ID costs the review a warning, not its ve
   const { status, output, recordOf, sent } = await runMain(context, {}, environment, 'src/a.ts', { git });
   assert.equal(status, 0, output);
   assert.match(output, /::warning title=No patch ID recorded::/);
-  assert.ok(sent.at(-1)?.includes(`${recordOf([], false)}\n${historyLine(1, false, '')}\n### Verdict: CLEAN`), sent.at(-1) ?? '');
+  assert.ok(sent.at(-1)?.includes(`${recordOf([], false)}\n${historyLine(1, 0, '', 'progress')}\n### Verdict: CLEAN`), sent.at(-1) ?? '');
 });
 
 test('nits-block true makes a NIT-only review BLOCK and record that it blocks', async (context) => {
@@ -243,7 +300,7 @@ test('a posted NIT after three new ones stays in the standing paths', async (con
     nit(1, 'naming'),
     nit(2, 'style'),
     nit(3, 'docs'),
-    { path: 'b.ts', line: 4, severity: 'NIT', body: 'Still open.', posted: true, category: 'clarity' },
+    { path: 'b.ts', line: 4, severity: 'NIT', body: 'Still open.', posted: true, category: 'clarity', repeated: false },
   ]);
   assert.equal(status, 0, output);
   assert.ok(sent.at(-1)?.includes(recordOf(['b.ts'], false)), sent.at(-1) ?? '');

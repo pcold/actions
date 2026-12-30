@@ -138,7 +138,8 @@ function checksOf(...nodes: readonly object[]): object {
 }
 
 function commentsOf(text: string, reviewed = head, reviews = 1): readonly object[] {
-  const record = `${recordLine(reviewed, earlier, [], false)}\n${historyLine(reviews, false, '')}`;
+  const history = historyLine(reviews, 1, '', reviews > 1 ? 'no-progress' : 'progress');
+  const record = `${recordLine(reviewed, earlier, [], false)}\n${history}`;
   const body = `<!-- claude-review -->\n${record}\n${text}`;
   return [{ id: 1, user: { login: 'github-actions[bot]' }, body }];
 }
@@ -269,7 +270,7 @@ const published = { ...pullAt(head), draft: false };
 const DRAFTED: Record<string, readonly object[]> = {
   'a BLOCK at the head': commentsOf(verdictLine('BLOCK'), head, 2),
   'a BLOCK at an older head': commentsOf(verdictLine('BLOCK', earlier), earlier, 2),
-  'a CLEAN at an older head': commentsOf(verdictLine('CLEAN', earlier), earlier, 3),
+  'a CLEAN at an older head': commentsOf(verdictLine('CLEAN', earlier), earlier, 5),
   'a cancelled review, whose summary still says that it runs,': commentsOf(
     '**Review running** at `bbbbbbb`',
     earlier,
@@ -279,7 +280,7 @@ const DRAFTED: Record<string, readonly object[]> = {
 };
 
 for (const [state, comments] of Object.entries(DRAFTED)) {
-  test(`${state} returns the pull request to draft once the review limit is reached`, (context) => {
+  test(`${state} returns the pull request to draft once a rule stops the reviews`, (context) => {
     const checks = checksOf(cancelled, failedVerdict);
     const { status, output, log } = runReady(context, { pull: published, checks, comments });
     assert.deepEqual([status, log], [0, UNDONE], output);
@@ -292,7 +293,7 @@ const blocked = commentsOf(verdictLine('BLOCK'), head, 2);
 const KEPT: Record<string, Record<string, unknown>> = {
   'a passing verdict at the head': { comments: commentsOf(verdictLine('CLEAN'), head, 2) },
   'a verdict that was carried to the head': { comments: commentsOf(carried, earlier, 2) },
-  'a BLOCK below the limit': { comments: commentsOf(verdictLine('BLOCK'), head, 1) },
+  'a BLOCK that no rule stops': { comments: commentsOf(verdictLine('BLOCK'), head, 1) },
   'a review that is running': { checks: checksOf(failedVerdict, reviewing) },
   'a review that is running while an edit skips another': {
     checks: checksOf(failedVerdict, reviewing, { ...cancelled, databaseId: 5, conclusion: 'SKIPPED' }),
@@ -303,7 +304,7 @@ const KEPT: Record<string, Record<string, unknown>> = {
   'a verdict check that has not finished': {
     checks: checksOf(failedVerdict, { ...reviewing, name: 'review / Review verdict' }),
   },
-  'a caller of the action alone, which has no verdict check and no limit,': { checks: checksOf(run) },
+  'a caller of the action alone, which has no verdict check,': { checks: checksOf(run) },
   'no review': { comments: [] },
   'a newer head': { pull: { ...published, head: { sha: earlier } } },
   'a closed pull request': { pull: { ...published, state: 'closed' } },
@@ -321,7 +322,7 @@ for (const [state, files] of Object.entries(KEPT)) {
   });
 }
 
-test('a draft at the review limit stays one', (context) => {
+test('a draft stays one after a rule stops the reviews', (context) => {
   const { status, output, log } = runReady(context, { comments: blocked });
   assert.deepEqual([status, log], [0, ''], output);
   assert.match(output, /verdict is BLOCK/);

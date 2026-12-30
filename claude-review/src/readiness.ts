@@ -2,7 +2,8 @@ import { gh, latestReview, severityPrefix, verdictAt } from './review.ts';
 import type { LatestReview } from './review.ts';
 import { POSTER, rowsOf, threadsOf } from './staleThreads.ts';
 import type { Thread } from './staleThreads.ts';
-import { isAtCap, passesAt, READY_VERDICTS, VERDICT_CHECK, VERDICT_STATUS } from './verdict.ts';
+import { stopOf } from './turn.ts';
+import { passesAt, READY_VERDICTS, VERDICT_CHECK, VERDICT_STATUS } from './verdict.ts';
 
 export interface PullState {
   readonly open: boolean;
@@ -79,7 +80,8 @@ export function failsVerdict(checks: readonly Check[]): boolean {
 
 export function returnsToDraft({ head, pull, checks, latest }: DraftInput): boolean {
   const current = pull.open && !pull.draft && pull.head === head;
-  return current && failsVerdict(checks) && !isReviewing(checks) && isAtCap(latest) && !passesAt(latest, head);
+  const stopped = latest.last !== undefined && stopOf(latest.last) !== undefined;
+  return current && failsVerdict(checks) && !isReviewing(checks) && stopped && !passesAt(latest, head);
 }
 
 export function judgeReadiness(input: ReadinessInput): Readiness {
