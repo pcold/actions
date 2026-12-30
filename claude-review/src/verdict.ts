@@ -33,12 +33,12 @@ export interface Carry {
 }
 
 export function carryVerdict(
-  { last, verdict }: LatestReview,
+  { last, verdict, uncategorized }: LatestReview,
   head: string,
   readMerges: (last: CompletedReview) => MergeCheck,
   readThreads: VerdictInput['readThreads'],
 ): Carry {
-  const latest = { last, verdict };
+  const latest = { last, verdict, uncategorized };
   if (!last || last.head === head || !READY_VERDICTS.includes(verdict ?? '')) {
     return { latest };
   }
@@ -98,6 +98,9 @@ export function judgeVerdict(input: VerdictInput): VerdictResult {
   const message = [
     state,
     ...(refusal ? [`The verdict does not carry to the head. ${refusal}`] : []),
+    ...(latest.uncategorized && verdictAt(latest, head)
+      ? [`DEFECT findings without a category from claude-review/src/defectCategories.ts: ${latest.uncategorized}.`]
+      : []),
     ...(isAtCap(latest)
       ? [`The limit of ${REVIEW_CAP} reviews is reached, so no push starts another, except a merge that settles a conflict.`]
       : []),
