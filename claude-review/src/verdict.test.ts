@@ -122,6 +122,40 @@ test('a failure names the rule that stopped the reviews, and which push still st
   }
 });
 
+const UNCATEGORIZED = /DEFECT findings without a category from claude-review\/src\/defectCategories\.ts: (\d+)\./;
+
+function reviewOf(categories: readonly string[], notes = '', at = head): string {
+  const defect = { path: 'a.ts', line: 1, severity: 'DEFECT', body: 'Wrong.', posted: false } as const;
+  return composeSummary({ findings: categories.map((category) => ({ ...defect, category })), notes }, at);
+}
+
+test('a DEFECT with no category, or one not on the list, fails with a message that counts it', (context) => {
+  for (const [categories, count] of [
+    [[''], '1'],
+    [['nope'], '1'],
+    [['', 'security', 'nope'], '2'],
+  ] as const) {
+    for (const text of [reviewOf(categories), reviewOf(categories).replaceAll('\n', '\r\n')]) {
+      const { status, output } = runJudge(context, summary({ verdict: 'BLOCK', text }));
+      assert.equal(status, 1, output);
+      assert.equal(UNCATEGORIZED.exec(output)?.[1], count, output);
+    }
+  }
+});
+
+test('the message counts no DEFECT that has a listed category, that the notes claim, or of an older head', (context) => {
+  const claim = '- DEFECT without a listed category: 9';
+  for (const [text, at] of [
+    [reviewOf(['security']), head],
+    [reviewOf(['security'], claim), head],
+    [reviewOf([''], '', earlier), earlier],
+  ] as const) {
+    const { status, output } = runJudge(context, summary({ verdict: 'BLOCK', text, at }));
+    assert.equal(status, 1, output);
+    assert.doesNotMatch(output, UNCATEGORIZED);
+  }
+});
+
 const THREADS = [
   thread('src/new.ts', '**DEFECT** Reads 100% of it.\n\nMore.', { openedOn: head }),
   thread('src/standing.ts', '**DEFECT** Still wrong.'),

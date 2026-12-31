@@ -33,12 +33,12 @@ export interface Carry {
 }
 
 export function carryVerdict(
-  { last, verdict }: LatestReview,
+  { last, verdict, uncategorized }: LatestReview,
   head: string,
   readMerges: (last: CompletedReview) => MergeCheck,
   readThreads: VerdictInput['readThreads'],
 ): Carry {
-  const latest = { last, verdict };
+  const latest = { last, verdict, uncategorized };
   if (!last || last.head === head || !READY_VERDICTS.includes(verdict ?? '')) {
     return { latest };
   }
@@ -103,6 +103,9 @@ export function judgeVerdict(input: VerdictInput): VerdictResult {
   const message = [
     state,
     ...(refusal ? [`The verdict does not carry to the head. ${refusal}`] : []),
+    ...(latest.uncategorized && verdictAt(latest, head)
+      ? [`DEFECT findings without a category from claude-review/src/defectCategories.ts: ${latest.uncategorized}.`]
+      : []),
     ...stopNote(latest),
     'Fix the findings that block it, if any. Then add the re-review label, unless a push already started a review.',
     'Open DEFECT threads, besides any comment on a line outside the diff:',
