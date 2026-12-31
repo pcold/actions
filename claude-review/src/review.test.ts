@@ -162,7 +162,9 @@ test('the prompt lists each earlier DEFECT on one line, before the instructions'
   const note = prompt.replaceAll(/\s+/g, ' ');
   assert.ok(note.includes('is in the code at the head and was not deferred or declined with reason, with repeated true'));
   assert.ok(note.includes("The reason must be in the pull request's description. A resolved thread alone gives none."));
-  assert.ok(note.includes('Do not report a DEFECT that the description defers or declines with a reason, not even as a new'));
+  assert.ok(note.includes('Do not report one of these DEFECTs that the description defers or declines with a reason,'));
+  assert.ok(note.includes('not even as a new finding. The description cannot decline any other DEFECT.'));
+  assert.ok(note.includes('the same problem make one finding, with posted true if resolved is false on any of them.'));
   assert.ok(prompt.endsWith(`\n${defects.map((defect) => JSON.stringify(defect)).join('\n')}\n\nMind the graph.`), prompt);
 });
 

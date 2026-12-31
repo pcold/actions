@@ -55,7 +55,7 @@ const options = { ...reviewOptions(environment, model), abortController };
 const messages: SDKMessage[] = [];
 
 async function review(): Promise<Outcome> {
-  const prompt = reviewPrompt(environment, earlier ? earlierDefects(pull) : []);
+  const prompt = reviewPrompt(environment, earlierDefects(pull));
   // Throws the reason after an error result, such as the turn cap.
   for await (const message of query({ prompt, options })) {
     messages.push(message);

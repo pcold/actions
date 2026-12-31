@@ -274,6 +274,19 @@ test('a review gets every DEFECT of the earlier ones, and one that comes back is
   assert.ok(sent.at(-1)?.includes(historyOf(2, 1, 'repeated-defect')), sent.at(-1) ?? '');
 });
 
+test('a review gets a DEFECT of a review that did not finish, and still counts as the first', async (context) => {
+  const block = { type: 'tool_use', id: 't', name: 'StructuredOutput', input: {} };
+  const delta = { type: 'input_json_delta', partial_json: '{"findings":[],"notes":"None."}' };
+  const { environment, requests } = await fakeApi(context, block, delta);
+  const nodes = [threadNode('github-actions', '**DEFECT** Posted before the end.', false)];
+  const { status, output, historyOf, sent } = await runMain(context, {}, environment, 'src/a.ts', {
+    threads: JSON.stringify({ data: { repository: { pullRequest: { reviewThreads: { nodes } } } } }),
+  });
+  assert.equal(status, 0, output);
+  assert.ok(requests.join('\n').includes('**DEFECT** Posted before the end.'));
+  assert.ok(sent.at(-1)?.includes(historyOf(1, 0)), sent.at(-1) ?? '');
+});
+
 test('a git that cannot make the patch ID costs the review a warning, not its verdict', async (context) => {
   const block = { type: 'tool_use', id: 't', name: 'StructuredOutput', input: {} };
   const delta = { type: 'input_json_delta', partial_json: '{"findings":[],"notes":"None."}' };

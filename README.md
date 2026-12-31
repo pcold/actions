@@ -79,7 +79,7 @@ When a pull request is opened, reopened, or pushed to, a first job named `Decide
    - `no-progress`: the last review did not find fewer `DEFECT`s than the review before it.
 4. If the diff changed since the last review, it starts another. Otherwise, it starts none.
 
-The first review has no review before it, so only a later one can stop the reviews for `repeated-defect` or `no-progress`. The prompt tells the agent not to report an earlier `DEFECT` again if the pull request's description defers or declines it with a reason. A reply in its thread, or resolving the thread, is not enough. Every review covers the whole diff. After a stop, only the `re-review` label starts a review, apart from the merge in rule 2. The [`Review verdict`](#verdict-check) check names the rule.
+The first review has no review before it, so only a later one can stop the reviews for `repeated-defect` or `no-progress`. Two reviews in a row without a `DEFECT` are `no-progress` too. The prompt tells the agent not to report an earlier `DEFECT` again if the pull request's description defers or declines it with a reason. A reply in its thread, or resolving the thread, is not enough. Every review covers the whole diff. After a stop, only the `re-review` label starts a review, apart from the merge in rule 2. The [`Review verdict`](#verdict-check) check names the rule.
 
 The diff counts as unchanged after a rebase that keeps it as it was, and after a push that only merges the base branch. In such a merge, the conflicting lines of each file must all come from one side, and the rest must be what git merges by itself. Any other edit in the merge counts as a change.
 
