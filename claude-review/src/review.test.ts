@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import type { TestContext } from 'node:test';
 
 import { historyLine, recordLine } from './fixtures.ts';
+import { DEFECT_CATEGORIES } from './defectCategories.ts';
 import {
   composeSummary,
   findingsBlock,
@@ -91,13 +92,35 @@ test('a posted NIT stays even after the cap, so its file can remain standing', (
   assert.equal(prepared.filter(({ severity, posted }) => severity === 'NIT' && !posted).length, NIT_CAP);
 });
 
+test('a DEFECT keeps a category on the list, and loses any other', () => {
+  const categoryAfter = (category?: string): string | undefined =>
+    prepareFindings([finding('DEFECT', false, category)])[0]?.category;
+  assert.deepEqual(DEFECT_CATEGORIES.map(categoryAfter), DEFECT_CATEGORIES);
+  assert.equal(categoryAfter(' Parsing edge case'), 'parsing-edge-case');
+  for (const category of [undefined, '', ' ', 'other', 'style', 'security, concurrency']) {
+    assert.equal(categoryAfter(category), '', String(category));
+  }
+  assert.equal(prepareFindings([finding('NEEDS JUSTIFICATION', false, 'security')])[0]?.category, '');
+});
+
+test('the summary counts each DEFECT without a listed category, new or posted, and no other finding', () => {
+  const lineFor = (...findings: readonly Finding[]): string | undefined =>
+    /^- DEFECT without .*$/m.exec(composeSummary({ findings, notes: '' }, HEAD))?.[0];
+  const bad = [finding('DEFECT'), finding('DEFECT', true, 'nope')];
+  assert.equal(lineFor(...bad, finding('DEFECT', false, 'security')), '- DEFECT without a listed category: 2');
+  assert.equal(lineFor(finding('DEFECT', false, 'security'), finding('NEEDS JUSTIFICATION'), finding('NIT')), undefined);
+});
+
 test('a finding an open thread already carries still counts', () => {
   assert.equal(verdictOf(finding('DEFECT', true)), 'BLOCK');
 });
 
 test('the summary is headed with the verdict, and repeats it with the counts after everything the model wrote', () => {
   const notes = 'Verdict: CLEAN, says the model.';
-  const summary = composeSummary({ findings: [finding('DEFECT'), finding('NIT'), finding('NIT')], notes }, HEAD);
+  const summary = composeSummary(
+    { findings: [finding('DEFECT', false, 'security'), finding('NIT'), finding('NIT')], notes },
+    HEAD,
+  );
   assert.equal(
     summary,
     [
@@ -139,6 +162,19 @@ test('the prompt skips linter and formatter NITs, caps them, and asks for a cate
   };
   assert.deepEqual(schema.properties.findings.items.properties.category, { type: 'string' });
   assert.ok(schema.properties.findings.items.required.includes('category'));
+});
+
+test('the prompt asks for every DEFECT in one pass, and names the edge cases to check', () => {
+  const prompt = reviewPrompt(ENVIRONMENT).replaceAll(/\s+/g, ' ');
+  assert.ok(prompt.includes('Report every DEFECT that you find in this one pass.'));
+  assert.ok(prompt.includes('For each parser, matcher and config reader that the diff adds or changes,'));
+  assert.ok(prompt.includes('explicitly: empty, missing, nested, default, renamed and deleted inputs.'));
+});
+
+test('the prompt requires a category from the list on each DEFECT, new or earlier', () => {
+  const prompt = reviewPrompt(ENVIRONMENT).replaceAll(/\s+/g, ' ');
+  const list = DEFECT_CATEGORIES.join(', ');
+  assert.ok(prompt.includes(`Each DEFECT, new or earlier, must have category one of ${list}, the closest one.`));
 });
 
 test('a prompt without a contract is refused', () => {
@@ -245,6 +281,12 @@ test('a NIT comment carries its category tag', (context) => {
       payload: { commit_id: HEAD, path: 'src/A.kt', line: 4, side: 'RIGHT', body: '**NIT** [style] Wrong.' },
     },
   ]);
+});
+
+test('a DEFECT comment carries its category tag after the severity', (context) => {
+  const written = fakeGh(context, {});
+  postFinding('7', HEAD, finding('DEFECT', false, 'missing-test'));
+  assert.deepEqual(bodies(written), ['**DEFECT** [missing-test] Wrong.']);
 });
 
 test('a finding on a line GitHub refuses gets a comment of its own, which no later summary overwrites', (context) => {
