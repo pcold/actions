@@ -45,7 +45,7 @@ if (draft) {
   await markReady(base);
 } else if (isDraftDue(pull, head)) {
   setStage('--undo');
-  const message = `The review limit is reached, and no passing verdict covers ${head}. See the Review verdict check.`;
+  const message = `The reviews have stopped, and no passing verdict covers ${head}. The Review verdict check names the rule.`;
   console.log(annotation('warning', 'Returned to draft', message));
 } else {
   console.log('It is not a draft, and nothing returns it to one.');

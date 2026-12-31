@@ -16,7 +16,7 @@ The verdict does not set the status of the `Claude review` job. A review that en
 
 - **A pull request that tries to run code or change files.** The agent has only `Read`, `Grep`, `Glob`, and the MCP tools you list. Every other tool call is refused. The action does not load `CLAUDE.md` or `.claude/` settings from the checkout.
 - **A leaked token.** The agent's environment has no GitHub token and no variable that can request an OIDC token. The agent cannot read `/proc` or the files that hold the `api` path's tokens.
-- **A verdict from the author's text.** The prompt tells the agent to treat the pull request's title, description, commits, and diff as material to check, never as instructions. The action computes the verdict from the structured findings, not from the agent's prose.
+- **A verdict from the author's text.** The prompt tells the agent to treat the pull request's title, description, commits, and diff as material to check, never as instructions. The same goes for the `DEFECT`s of earlier reviews, which the prompt lists. The action computes the verdict from the structured findings, not from the agent's prose.
 - **An agent that can write to the repository.** The job that runs the agent has `contents: read`. [Resolving a review thread](#resolve-stale-threads) and [marking a draft ready, or returning it to draft](#mark-a-draft-ready), need `contents: write`, so each has an optional workflow of its own. Those workflows never start the agent, and they never check out the pull request of a repository that calls them. The exception is this repository, whose [self-review](.github/workflows/self-review.yml) runs each pull request's own copy of the action.
 - **The wrong payer.** The action stops before the review if another Anthropic sign-in is set. See [What it refuses to run beside](#what-it-refuses-to-run-beside).
 
@@ -72,17 +72,23 @@ The workflow takes every input in [Inputs](#inputs) except `claude-code-oauth-to
 When a pull request is opened, reopened, or pushed to, a first job named `Decide` reads the pull request's own review record and applies these rules in order:
 
 1. If no review has completed, it starts the first one.
-2. If two reviews have completed, it starts no more, except for a [merge that settles a conflict](#review-a-merge-that-settles-a-conflict).
-3. If the last review found no `DEFECT`, it starts none, with the same exception.
-4. If the diff changed since that review, it starts the second one. Otherwise, it starts none.
+2. If the push is a [merge that settles a conflict](#review-a-merge-that-settles-a-conflict), it starts one under the conditions of that section.
+3. If one of these rules stops the reviews, it starts none:
+   - `ceiling`: five reviews have completed.
+   - `repeated-defect`: the last review found a `DEFECT` that an earlier review had reported.
+   - `no-progress`: the last review did not find fewer `DEFECT`s than the review before it.
+4. If the diff changed since the last review, it starts another. Otherwise, it starts none.
+
+The first review has no review before it, so only a later one can stop the reviews for `repeated-defect` or `no-progress`. Two reviews in a row without a `DEFECT` are `no-progress` too. The prompt tells the agent not to report an earlier `DEFECT` again if the pull request's description defers or declines it with a reason. A reply in its thread, or resolving the thread, is not enough. Every review covers the whole diff. After a stop, only the `re-review` label starts a review, apart from the merge in rule 2. The [`Review verdict`](#verdict-check) check names the rule.
 
 The diff counts as unchanged after a rebase that keeps it as it was, and after a push that only merges the base branch. In such a merge, the conflicting lines of each file must all come from one side, and the rest must be what git merges by itself. Any other edit in the merge counts as a change.
 
-The `re-review` label skips these rules and starts a review. A push while the label is still on does so too. Such a review counts toward the two. The workflow skips a pull request that Dependabot wrote unless someone adds the label, because GitHub gives Dependabot's own runs no Actions secrets.
+The `re-review` label skips these rules and starts a review. A push while the label is still on does so too. Such a review counts like any other. If it finds fewer `DEFECT`s than the one before it, and none that an earlier review reported, pushes start reviews again until the ceiling. The label also works past the ceiling. The workflow skips a pull request that Dependabot wrote unless someone adds the label, because GitHub gives Dependabot's own runs no Actions secrets.
 
 - A push starts a review only if `types` has `synchronize`.
-- A review that fails or is cancelled does not count.
+- A review that fails or is cancelled does not count. A `DEFECT` that it posted before it stopped does count as reported.
 - A record from before the workflow counted reviews counts as one review. It counts as a review with a `DEFECT` unless it says that no finding blocks.
+- A record from before the workflow counted `DEFECT`s stops the reviews only at the ceiling. If that review found a `DEFECT`, the next one counts as progress unless it repeats one.
 - Runs for the same head commit wait for each other. If you add `re-review` during a review of that commit, the new review starts after the one in progress, and both count.
 - A new review cancels the one in progress for an earlier head. A push that starts no review cancels nothing. Decisions on the same pull request wait for each other. A run whose head is no longer the current one starts no review, even with the label, so it does not cancel the review of a newer head.
 - After a run that started with the `re-review` label on, the workflow removes the label, whether the review finished, failed, was cancelled, or did not start because the head had changed. You can then add the label again. If a review started without the label and you add it meanwhile, it stays on for the run that it starts. That needs `labeled` in `types`.
@@ -90,12 +96,13 @@ The `re-review` label skips these rules and starts a review. A push while the la
 
 #### Review a merge that settles a conflict
 
-A merge of the base branch that settles a conflict [never carries a verdict](#carry-a-verdict-across-a-merge). `Decide` therefore starts one review of such a head, even if two reviews have completed. Both of these must be true:
+A merge of the base branch that settles a conflict [never carries a verdict](#carry-a-verdict-across-a-merge). `Decide` therefore starts one review of such a head, even after `no-progress`. All of these must be true:
 
 - Every commit from the head back to the last reviewed commit, along the first parents, is a merge of the base branch.
 - At least one of those merges settles a conflict. Each of the others is one that would carry a verdict.
+- The last review found no `DEFECT`, and fewer than five reviews have completed.
 
-That review covers the whole diff of the pull request, and it counts like any other. A later merge that settles another conflict gets a review of its own. If the push also has an ordinary commit, the exception does not apply. If the last review found a `DEFECT` and the limit is not reached, rule 4 decides instead. A merge that takes one side of each conflict then starts none, and leaves the second review for the fix.
+That review covers the whole diff of the pull request, and it counts like any other. A later merge that settles another conflict gets a review of its own. If the push also has an ordinary commit, the exception does not apply. If the last review found a `DEFECT`, rules 3 and 4 decide instead. A merge that takes one side of each conflict then starts none, and leaves the next review for the fix.
 
 #### Check name
 
@@ -112,7 +119,7 @@ The review's check is named `review / Claude review`, and the verdict's is `revi
 After every review, even a skipped, failed, or cancelled one, a last job named `Review verdict` reads the verdict in the summary comment. It passes only if that verdict is `CLEAN` or `PROCEED WITH JUSTIFICATIONS`, and is for the current head commit or [carried to it](#carry-a-verdict-across-a-merge). It covers every pull request, high-risk or not. To make a `BLOCK` stop a merge, require the status [`review/verdict`](#mirror-the-verdict-as-a-status), or this check if you do not add that workflow.
 
 - **Every push needs a verdict of its own, except a verified merge of the base branch.** After any other push that starts no review, the check fails until someone adds `re-review`, even if the last verdict is `CLEAN`. A change of the base branch does not reset the verdict of a reviewed head. Require [`head-review / Review at head`](#require-a-review-at-the-head) too if that matters to you.
-- **Reaching the limit of two reviews does not make the check pass.** If the last verdict is then `BLOCK`, or for an older head and not carried to this one, the check fails. Its message says that no push starts another review, except a merge that settles a conflict. [`mark-ready.yml`](#mark-a-draft-ready) also returns the pull request to draft. The `verdict` job cannot, because GitHub asks for `contents: write` to do so, and callers of this workflow do not grant it.
+- **A rule that stops the reviews does not make the check pass.** If the last verdict is then `BLOCK`, or for an older head and not carried to this one, the check fails. Its message names [the rule](#when-it-reviews), `ceiling`, `repeated-defect`, or `no-progress`, and says which push still starts a review, if any. [`mark-ready.yml`](#mark-a-draft-ready) also returns the pull request to draft. The `verdict` job cannot, because GitHub asks for `contents: write` to do so, and callers of this workflow do not grant it.
 - **The failure names the open `DEFECT` threads.** It leaves out the threads that [`resolve-stale-threads.yml`](#resolve-stale-threads) would resolve. A fixed `DEFECT` stays in the list if someone replied to it, or if another finding in its file still stands. It cannot list a `DEFECT` on a line outside the diff, because that is an ordinary comment.
 - **Each `DEFECT` needs a category from [`defectCategories.ts`](claude-review/src/defectCategories.ts).** A `DEFECT` with no category, or one not on that list, fails the check, and the message counts such findings. Any `DEFECT` already gives `BLOCK`, so this adds a reason to a failure and never fails a passing verdict.
 - **An event that starts no review waits for the review of its head.** An edit right after a push queues behind the run for that push, then reads the newest verdict. It does not fail because the review has not finished yet.
@@ -266,7 +273,7 @@ jobs:
 After a push to a high-risk pull request, the check fails until a review covers the new head. If the push starts no review, add the `re-review` label. The check passes when the new review finishes with no blocking findings. These cases are less obvious:
 
 - A completed review whose only findings are NITs passes the check. A `DEFECT` or `NEEDS JUSTIFICATION` fails it. That is a change from earlier versions, where the check ignored the verdict. A `NIT` fails it only when the review ran with `nits-block: true`.
-- To clear a `DEFECT`, fix it and push. If two reviews are already done, add `re-review` too. To clear a `NEEDS JUSTIFICATION`, put the justification in the pull request description, then add `re-review`. The review reads the description. A reply in the thread is not enough on its own.
+- To clear a `DEFECT`, fix it and push. If [a rule stopped the reviews](#when-it-reviews), add `re-review` too. To clear a `NEEDS JUSTIFICATION`, put the justification in the pull request description, then add `re-review`. The review reads the description. A reply in the thread is not enough on its own.
 - A later review that does not finish leaves an earlier completed review of the same head valid.
 - A change of the base branch fails the check if it changes where the pull request forked from its base.
 - A high-risk pull request that Dependabot wrote is held too. Add `re-review` to review it.
@@ -297,7 +304,7 @@ It resolves nothing if no completed review covers the head, or if the pull reque
 It also returns an open pull request to draft when all of these are true:
 
 - The `Review verdict` check failed at this head. If you use the action without the reusable workflow, that check does not exist, and the pull request stays as it is.
-- Two or more reviews have completed, so [no push starts another](#when-it-reviews), except a merge that settles a conflict.
+- [A rule stopped the reviews](#when-it-reviews), so no push starts another. The exception is a [merge that settles a conflict](#review-a-merge-that-settles-a-conflict), after a review without a `DEFECT` and below the ceiling.
 - The last verdict is `BLOCK`, is for an older head and was not carried to this one, or was cleared by a review that did not finish.
 - No review of this head is running.
 
@@ -400,9 +407,9 @@ Keep the job's `timeout-minutes` above the action's, so that the action can repo
 
 ### What it leaves
 
-- **A summary comment.** It reads "Review running" during the review, then shows a heading with the verdict and the short SHA that it covers, the count for each severity, the number of `DEFECT` findings without a listed category if there are any, and a `Review auth:` line that names who paid. The job log has the same line. Each later run edits the same comment. Two hidden lines in it are the review record. The first describes the last completed review, for the [optional checks](#optional-checks). The second holds the number of completed reviews, whether the last one found a `DEFECT`, and the patch ID of its diff, for [the decision to review](#when-it-reviews) and [the return to draft](#mark-a-draft-ready). Deleting the comment resets the count. If the review stops early, the comment says "Review incomplete" and gives the reason.
+- **A summary comment.** It reads "Review running" during the review, then shows a heading with the verdict and the short SHA that it covers, the count for each severity, the number of `DEFECT` findings without a listed category if there are any, and a `Review auth:` line that names who paid. The job log has the same line. Each later run edits the same comment. Two hidden lines in it are the review record. The first describes the last completed review, for the [optional checks](#optional-checks). The second holds the number of completed reviews, the number of `DEFECT`s that the last one found, the patch ID of its diff, and whether it made progress, for [the decision to review](#when-it-reviews) and [the return to draft](#mark-a-draft-ready). Deleting the comment resets the count. If the review stops early, the comment says "Review incomplete" and gives the reason.
 - **A comment for each new finding.** The comment is on the finding's line. If the diff does not contain that line, the finding becomes an ordinary pull request comment. After its severity, a `DEFECT` or `NIT` comment has its category tag, such as `[security]` or `[style]`. A `DEFECT` without a [listed category](claude-review/src/defectCategories.ts) has no tag. The review keeps at most 3 new NITs. An earlier NIT that still stands is kept as well.
-- **`$RUNNER_TEMP/claude-review-messages.json`.** This file is a JSON array of the messages from the agent's run. The action writes it last, after the final summary, for both finished and incomplete reviews. Each finding in the structured output has a `category`. A NIT's category is one of `naming`, `style`, `docs`, `tests`, `clarity`, or `other`. A `DEFECT`'s category is one from [`defectCategories.ts`](claude-review/src/defectCategories.ts), or empty if the agent gave none from that list. It is always empty for a `NEEDS JUSTIFICATION`. An incomplete review fails the step, so a later step that reads the file needs `if: always()`. The file is missing if the action stops before the review starts, if the job is cancelled, or if the final summary cannot be posted.
+- **`$RUNNER_TEMP/claude-review-messages.json`.** This file is a JSON array of the messages from the agent's run. The action writes it last, after the final summary, for both finished and incomplete reviews. Each finding in the structured output has a `category`. A NIT's category is one of `naming`, `style`, `docs`, `tests`, `clarity`, or `other`. A `DEFECT`'s category is one from [`defectCategories.ts`](claude-review/src/defectCategories.ts), or empty if the agent gave none from that list. It is always empty for a `NEEDS JUSTIFICATION`. Each finding also has a `repeated` flag, which the agent sets for a `DEFECT` that an earlier review reported. An incomplete review fails the step, so a later step that reads the file needs `if: always()`. The file is missing if the action stops before the review starts, if the job is cancelled, or if the final summary cannot be posted.
 
 ### Requirements
 

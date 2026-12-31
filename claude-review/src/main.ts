@@ -9,8 +9,8 @@ import {
   annotation,
   composeSummary,
   findingsBlock,
-  historyOf,
   lastCompletedReview,
+  nextHistory,
   nitsBlockFrom,
   postFinding,
   prepareFindings,
@@ -21,6 +21,7 @@ import {
 import type { CompletedReview, Outcome } from './review.ts';
 import { forkPointOf, highRiskReasons, riskRulesFrom } from './risk.ts';
 import { PAYERS, required, signInFrom, withInputs, writeIdentityToken } from './signIn.ts';
+import { earlierDefects } from './staleThreads.ts';
 
 const environment = withInputs(process.env);
 const signIn = signInFrom(environment);
@@ -54,8 +55,9 @@ const options = { ...reviewOptions(environment, model), abortController };
 const messages: SDKMessage[] = [];
 
 async function review(): Promise<Outcome> {
+  const prompt = reviewPrompt(environment, earlierDefects(pull));
   // Throws the reason after an error result, such as the turn cap.
-  for await (const message of query({ prompt: reviewPrompt(environment), options })) {
+  for await (const message of query({ prompt, options })) {
     messages.push(message);
   }
   const result = messages.find((message) => message.type === 'result');
@@ -94,11 +96,7 @@ try {
     forkPoint: forkPointOf(base, head, process.cwd()),
     standingPaths: [...standing],
     blocking: findingsBlock(findings, nitsBlock),
-    history: {
-      reviews: (earlier ? historyOf(earlier).reviews : 0) + 1,
-      defect: findings.some(({ severity }) => severity === 'DEFECT'),
-      patch: patchOrNone(),
-    },
+    history: nextHistory(earlier, findings, patchOrNone()),
   };
 } catch (error) {
   const reason = abortController.signal.aborted ? `it ran past ${minutes} minutes` : String(error);

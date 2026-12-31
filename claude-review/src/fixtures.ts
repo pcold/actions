@@ -6,6 +6,8 @@ import type { TestContext } from 'node:test';
 
 import { parse } from 'yaml';
 
+import type { Progress } from './review.ts';
+
 export function readYaml(path: string): any {
   return parse(readFileSync(join(import.meta.dirname, path), 'utf8'));
 }
@@ -15,8 +17,8 @@ export function defaultInputs(): Record<string, string> {
   return Object.fromEntries(Object.entries(inputs).map(([name, input]) => [name, input.default ?? '']));
 }
 
-export function historyLine(reviews: number, defect: boolean, patch: string): string {
-  return `<!-- claude-review-history: ${reviews} ${defect ? 1 : 0} ${patch} -->`;
+export function historyLine(reviews: number, defects: number | boolean, patch: string, progress?: Progress): string {
+  return `<!-- claude-review-history: ${reviews} ${Number(defects)} ${patch}${progress ? ` ${progress}` : ''} -->`;
 }
 
 export function recordLine(head: string, forkPoint: string, standingPaths: unknown = [], blocking?: boolean): string {

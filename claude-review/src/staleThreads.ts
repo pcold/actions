@@ -1,6 +1,7 @@
 import { execFileSync } from 'node:child_process';
 
-import { lastCompletedReview, pullTips, SEVERITIES, severityPrefix } from './review.ts';
+import { gh, lastCompletedReview, pullTips, SEVERITIES, severityPrefix } from './review.ts';
+import type { EarlierDefect } from './review.ts';
 
 export interface Thread {
   readonly id: string;
@@ -66,6 +67,23 @@ export function rowsOf<T>(query: string, each: string, ...flags: readonly string
 
 export function threadsOf(pull: string): readonly Thread[] {
   return rowsOf(THREADS, EACH_THREAD, '-F', `pull=${pull}`);
+}
+
+export function reportsDefect({ authors, opening }: Thread): boolean {
+  return authors[0] === POSTER && opening.startsWith(severityPrefix('DEFECT'));
+}
+
+const OUTSIDE_DIFF =
+  '.[] | select(.user.login == "github-actions[bot]" and (.body | test("^`[^`]+` [*]{2}DEFECT[*]{2} ")))';
+
+export function earlierDefects(pull: string): readonly EarlierDefect[] {
+  const flags = ['--paginate', '--jq', `${OUTSIDE_DIFF} | {resolved: false, text: .body} | tojson`];
+  const outside = gh(`issues/${pull}/comments?per_page=100`, flags).split('\n').filter(Boolean);
+  const threads = threadsOf(pull).filter(reportsDefect);
+  return [
+    ...threads.map(({ path, resolved, opening }) => ({ resolved, text: `\`${path}\` ${opening}` })),
+    ...outside.map((line) => JSON.parse(line)),
+  ];
 }
 
 const RESOLVE = 'mutation($id: ID!) { resolveReviewThread(input: { threadId: $id }) { thread { id } } }';
