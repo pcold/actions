@@ -16,6 +16,7 @@ const steps: readonly any[] = gradle.steps;
 const checkout = steps.find(({ uses }) => uses?.startsWith('actions/checkout@'));
 const decideStep = steps.find(({ id }) => id === 'decide');
 const markerStep = steps.find(({ id }) => id === 'marker');
+const verifyStep = steps.find(({ name }) => name === 'Fail unless every shard passed');
 const gradlewStep = steps.find(({ run }) => run?.includes('./gradlew'));
 const stepUsing = (action: string): any => steps.find(({ uses }) => uses?.startsWith(`${action}@`));
 
@@ -274,7 +275,7 @@ test('a skip runs neither Java, Gradle nor its setup, and only a push looks for 
 test('a failure stops the job before the marker, because no step hides it or runs after it', () => {
   for (const holder of [gradle, ...steps]) {
     assert.equal(holder['continue-on-error'], undefined);
-    if (holder !== gradle && !steps.slice(0, 2).includes(holder)) {
+    if (holder !== gradle && holder !== steps[0] && holder !== verifyStep) {
       assert.doesNotMatch(String(holder.if), /\b(always|failure|cancelled)\(/);
     }
   }
@@ -501,7 +502,6 @@ const THREE: Inputs = { 'test-shards': 3 };
 const condition = (job: any): string => String(job.if).replace(/^\$\{\{\s*|\s*\}\}$/g, '');
 const inShard = (step: any): any => ({ ...step, env: { ...step.env, ...shard.env } });
 const planStep = plan?.steps[0];
-const verifyStep = steps[1];
 
 test('test-shards is an optional number with the default 1', () => {
   assert.deepEqual(workflow.on.workflow_call.inputs['test-shards'], { type: 'number', default: 1 });
@@ -618,6 +618,14 @@ for (const [name, result, fails] of RESULTS) {
     assert.match(stdout, /^::error::/);
   });
 }
+
+test('a failing shard does not hide the warning that the pick left no label', () => {
+  const warn = steps.findIndex(({ name }) => name === 'Warn if the pick left no label');
+  assert.ok(warn >= 0 && warn < steps.indexOf(verifyStep));
+  const needs = { 'pick-runner': { result: 'failure', outputs: { label: '' } }, shard: { result: 'failure' } };
+  const inputs = inputsWith({ ...THREE, 'self-hosted': true });
+  assert.equal(evaluate(steps[warn].if, { github: pull(), inputs, needs }), true);
+});
 
 test('no shard starts after a cancelled pick, or in a cancelled run', () => {
   const inputs = inputsWith(THREE);

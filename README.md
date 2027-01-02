@@ -574,7 +574,7 @@ jobs:
       test-shards: 3
 ```
 
-Each of the three jobs runs the whole `task`, or `draft-task` on a draft, with its own `-PtestShard`, from `-PtestShard=1/3` to `-PtestShard=3/3`. Your build must read this property and run only that share of the tests. A build that ignores it runs every test in every job. A limit that the build sets on its test time applies to each job on its own.
+Each of the three jobs runs the whole `task`, or `draft-task` on a draft, with its own `-PtestShard`, from `-PtestShard=1/3` to `-PtestShard=3/3`. Your build must read this property and run only that share of the tests. A build that ignores it runs every test in every job. Declare the property as an input of the test task, or the build cache can give one shard the result of another. A limit that the build sets on its test time applies to each job on its own.
 
 The jobs report as `gradle / shard 1/3` and so on. Do not require them. `gradle / gradle check` still reports the result, and it passes only if every shard passes. If a shard fails, the others finish, so you see all failures at once.
 
