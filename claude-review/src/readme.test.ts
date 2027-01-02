@@ -11,6 +11,7 @@ import { NIT_CATEGORIES, reviewOptions } from './review.ts';
 const ROOT = join(import.meta.dirname, '../..');
 const README = sectionsOf(readFileSync(join(ROOT, 'README.md'), 'utf8'));
 const WORKFLOWS = readdirSync(join(ROOT, '.github/workflows')).map((name) => `.github/workflows/${name}`);
+const DIRECTORIES_OF_CALLERS = ['.git', '.github', '.claude'];
 const INPUT_TABLES: Record<string, string> = {
   'Mark a draft ready': '.github/workflows/mark-ready.yml',
   Inputs: 'claude-review/action.yml',
@@ -57,9 +58,9 @@ test('the README names every field and NIT category of the structured output', (
   assert.deepEqual(unnamed([section('What it leaves')], [...fields, ...NIT_CATEGORIES]), []);
 });
 
-test('no command in the README needs a file of this repository in the checkout of a caller', () => {
+test('no command in the README starts a path with a directory of this repository', () => {
   const directories = readdirSync(ROOT, { withFileTypes: true })
-    .filter((entry) => entry.isDirectory() && !entry.name.startsWith('.'))
+    .filter((entry) => entry.isDirectory() && !DIRECTORIES_OF_CALLERS.includes(entry.name))
     .map(({ name }) => name);
   const problem = 'start each path with a checkout of pcold/actions, such as "$ACTIONS_CHECKOUT/"';
   assert.deepEqual(repositoryPaths(README, directories), [], problem);
@@ -79,15 +80,23 @@ const PATHS: readonly (readonly [name: string, markdown: string, expected: reado
   ['a path after a shorter fence inside a longer one', fenced('sh', '```\nnode tools/a.ts', '````'), ['tools/a.ts']],
   ['a path in a fence that never closes', '```sh\nnode tools/a.ts', ['tools/a.ts']],
   ['a path in a README with CRLF', '```sh\r\nnode tools/a.ts\r\n```\r\n', ['tools/a.ts']],
+  ['a directory without a slash', fenced('sh', 'cd tools\nnpm --prefix ./tools install'), ['tools', './tools']],
+  ['a directory that starts with a dot', fenced('sh', '. .own/a.sh'), ['.own/a.sh']],
+  ['a path after a redirect at the start of a line', fenced('sh', 'x \\\n> tools/out'), ['tools/out']],
+  ['a path in a fence on the line of a list marker', '1. ```sh\n   node tools/a.ts\n   ```\n', ['tools/a.ts']],
+  ['a path in a fence inside a quote', '> ```sh\n> node tools/a.ts\n> ```\n', ['tools/a.ts']],
+  ['the end of a quote ends its fence', '> ```sh\n> node tools/a.ts\n\nSee tools/b.ts', ['tools/a.ts']],
+  ['a path in an indented block is not checked', 'Run:\n\n    node tools/a.ts\n', []],
+  ['a file named like a directory is allowed', fenced('sh', 'gh workflow run tools.yml'), []],
   ['a path in an inline command', 'Run `node tools/a.ts`.', ['tools/a.ts']],
   ['an inline path without a command is allowed', 'See `tools/a.ts` and [it](tools/a.ts).', []],
   ['a path below another checkout is allowed', fenced('sh', 'node "$ACTIONS_CHECKOUT/tools/a.ts" ../x/tools/b'), []],
-  ['a longer directory name is allowed', fenced('sh', 'node my-tools/a.ts toolset/b.ts'), []],
+  ['a longer directory name is allowed', fenced('sh', 'node my-tools/a.ts toolset/b.ts xown/c.ts'), []],
   ['a path in YAML or in sample output is allowed', fenced('yaml', 'a: tools/b') + fenced('text', 'tools/a.ts ok'), []],
 ];
 
 for (const [name, markdown, expected] of PATHS) {
-  test(name, () => assert.deepEqual(repositoryPaths(sectionsOf(markdown), ['tools']), expected));
+  test(name, () => assert.deepEqual(repositoryPaths(sectionsOf(markdown), ['tools', '.own']), expected));
 }
 
 test('a repository without directories has no path to refuse', () => {

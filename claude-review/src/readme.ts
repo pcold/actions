@@ -19,7 +19,8 @@ export interface CallerInterface {
   readonly names: readonly string[];
 }
 
-const FENCE = /^\s*(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/;
+const QUOTE = /^\s*(?:>\s?)+/;
+const FENCE = /^(?:\s*(?:[-*+]|\d+[.)])\s)*\s*(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/;
 const HEADING = /^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
 const SHELLS = ['', 'sh', 'bash', 'shell', 'zsh', 'console'];
 
@@ -39,7 +40,9 @@ export function sectionsOf(markdown: string): Section[] {
   const start = (heading: string) => ({ heading, code: [] as Code[], rows: [] as Record<string, string>[] });
   let section = start('');
   const sections = [section];
-  let fence: { readonly marker: string; readonly kind: Code['kind']; readonly lines: string[] } | undefined;
+  let fence:
+    | { readonly marker: string; readonly kind: Code['kind']; readonly quoted: boolean; readonly lines: string[] }
+    | undefined;
   let columns: readonly string[] | undefined;
   const closeFence = (): void => {
     if (fence) {
@@ -47,7 +50,12 @@ export function sectionsOf(markdown: string): Section[] {
     }
     fence = undefined;
   };
-  for (const line of markdown.split(/\r?\n/)) {
+  for (const raw of markdown.split(/\r?\n/)) {
+    const quote = QUOTE.exec(raw)?.[0] ?? '';
+    if (fence?.quoted && !quote) {
+      closeFence();
+    }
+    const line = fence && !fence.quoted ? raw : raw.slice(quote.length);
     if (fence) {
       const end = line.trim();
       if (end.startsWith(fence.marker) && end === end.charAt(0).repeat(end.length)) {
@@ -59,7 +67,8 @@ export function sectionsOf(markdown: string): Section[] {
     }
     const [, marker, language = ''] = FENCE.exec(line) ?? [];
     if (marker) {
-      fence = { marker, kind: SHELLS.includes(language.toLowerCase()) ? 'shell' : 'other', lines: [] };
+      const kind = SHELLS.includes(language.toLowerCase()) ? 'shell' : 'other';
+      fence = { marker, kind, quoted: quote !== '', lines: [] };
       columns = undefined;
       continue;
     }
@@ -93,7 +102,8 @@ export function unnamed(sections: readonly Section[], names: readonly string[]):
 }
 
 export function repositoryPaths(sections: readonly Section[], directories: readonly string[]): string[] {
-  const path = new RegExp(`(?<![\\w./-])(?:\\./)?(?:${directories.join('|')})/[\\w./-]*`, 'g');
+  const names = directories.map((name) => name.replaceAll(/[^\w-]/g, '\\$&')).join('|');
+  const path = new RegExp(`(?<![\\w./-])(?:\\./)?(?:${names})(?![\\w.-])(?:/[\\w./-]*)?`, 'g');
   const isCommand = ({ kind, text }: Code): boolean => kind === 'shell' || (kind === 'inline' && /\s/.test(text));
   const commands = sections.flatMap(({ code }) => code.filter(isCommand));
   return directories.length === 0 ? [] : commands.flatMap(({ text }) => text.match(path) ?? []);
