@@ -85,33 +85,6 @@ jobs:
             github.repository }}
         run: bash .pcold-actions/gradle-ci/pick-runner.sh
 
-  plan:
-    name: plan the shards
-    if: ${{ inputs.test-shards != 1 }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions: {}
-    concurrency:
-      group: >-
-        gradle-ci-${{ github.workflow }}-${{ inputs.check-name }}-${{
-        github.event.pull_request.number || github.ref }}${{
-        github.event_name == 'pull_request' && github.event.action == 'edited' && '-edited' || '' }}-plan
-      cancel-in-progress: true
-    outputs:
-      shards: ${{ steps.plan.outputs.shards }}
-    steps:
-      - name: Plan the shards
-        id: plan
-        env:
-          TEST_SHARDS: ${{ inputs.test-shards }}
-        run: |
-          if [[ ! $TEST_SHARDS =~ ^[1-9][0-9]{0,2}$ ]] || (( TEST_SHARDS > 256 )); then
-            echo "::error::test-shards must be a whole number from 1 to 256, not '$TEST_SHARDS'."
-            exit 1
-          fi
-          shards=$(printf ',%s' $(seq "$TEST_SHARDS"))
-          echo "shards=[${shards:1}]" >> "$GITHUB_OUTPUT"
-
   gradle:
     name: *check-name
     needs: [pick-runner, shard]
@@ -252,6 +225,36 @@ jobs:
           path: ${{ runner.temp }}/gradle-ci-passed
           key: ${{ steps.marker.outputs.prefix }}-${{ github.sha }}
 
+  plan:
+    name: plan the shards
+    if: ${{ inputs.test-shards != 1 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    concurrency:
+      group: >-
+        gradle-ci-${{ github.workflow }}-${{ inputs.check-name }}-${{
+        github.event.pull_request.number || github.ref }}${{
+        github.event_name == 'pull_request' && github.event.action == 'edited' && '-edited' || '' }}-plan
+      cancel-in-progress: true
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      before-passed: ${{ steps.previous.outputs.cache-hit }}
+    steps:
+      - name: Plan the shards
+        id: plan
+        env:
+          TEST_SHARDS: ${{ inputs.test-shards }}
+        run: |
+          if [[ ! $TEST_SHARDS =~ ^[1-9][0-9]{0,2}$ ]] || (( TEST_SHARDS > 256 )); then
+            echo "::error::test-shards must be a whole number from 1 to 256, not '$TEST_SHARDS'."
+            exit 1
+          fi
+          shards=$(printf ',%s' $(seq "$TEST_SHARDS"))
+          echo "shards=[${shards:1}]" >> "$GITHUB_OUTPUT"
+      - *marker
+      - *previous
+
   shard:
     name: shard ${{ matrix.shard }}/${{ inputs.test-shards }}
     needs: [pick-runner, plan]
@@ -274,8 +277,11 @@ jobs:
       TEST_SHARD: ${{ matrix.shard }}/${{ inputs.test-shards }}
     steps:
       - *checkout
-      - *marker
-      - *previous
+      - name: Take over what the plan found
+        id: previous
+        env:
+          BEFORE_PASSED: ${{ needs.plan.outputs.before-passed }}
+        run: echo "cache-hit=$BEFORE_PASSED" >> "$GITHUB_OUTPUT"
       - *decide
       - *java
       - if: steps.decide.outputs.run == 'true'

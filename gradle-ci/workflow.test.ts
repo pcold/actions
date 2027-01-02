@@ -408,7 +408,7 @@ test('the step fails if Gradle fails, or if there is no task to run', (context) 
 });
 
 test('the job may only read contents, and the checkout keeps no token', () => {
-  assert.deepEqual(Object.keys(workflow.jobs), ['pick-runner', 'plan', 'gradle', 'shard']);
+  assert.deepEqual(Object.keys(workflow.jobs), ['pick-runner', 'gradle', 'plan', 'shard']);
   assert.deepEqual(
     [workflow.permissions, workflow.jobs['pick-runner'].permissions, plan.permissions],
     [{}, { contents: 'read' }, {}],
@@ -519,7 +519,6 @@ test('one shard, by default or on request, skips the plan and the shards', () =>
 const COUNTS: readonly (readonly [name: string, value: number, last: number])[] = [
   ['two shards, the fewest that split', 2, 2],
   ['three shards', 3, 3],
-  ['a whole number with a decimal point', 3.0, 3],
   ['256 shards, the most that a matrix can have', 256, 256],
 ];
 
@@ -642,9 +641,26 @@ test('a shard that fails does not hide it, and only the job with the required na
     assert.equal(holder['continue-on-error'], undefined);
     assert.ok(holder === shard || !/\b(always|failure|cancelled)\(/.test(String(holder.if)));
   }
-  const uses = shard.steps.map((step: any) => step.uses?.split('@')[0]);
-  assert.ok(uses.includes('actions/cache/restore'));
-  assert.ok(!uses.includes('actions/cache/save'));
+  assert.ok(!shard.steps.some(({ uses }: any) => uses?.startsWith('actions/cache/')));
+});
+
+test('a docs push skips Gradle in every shard if the plan found the marker, whatever runner the shards use', (context) => {
+  const repo = repository(context);
+  const before = repo.commit(BASE);
+  repo.commit(DOCS);
+  assert.deepEqual(plan.steps.slice(1), [markerStep, stepUsing('actions/cache/restore')]);
+  assert.equal(plan['runs-on'], 'ubuntu-latest');
+  assert.equal(render(gradle['runs-on'], { github: push(), inputs: inputsWith(THREE), needs: {} }), plan['runs-on']);
+  const [relay, step] = ['previous', 'decide'].map((name) => shard.steps.find(({ id }: any) => id === name));
+  for (const found of ['true', 'false', '']) {
+    const steps = { previous: { outputs: { 'cache-hit': found } } };
+    const passed = render(plan.outputs['before-passed'], { github: push(), inputs: inputsWith(THREE), steps });
+    const needs = { plan: { outputs: { 'before-passed': passed } } };
+    const { output } = runStep(context, relay, { github: push(before), inputs: inputsWith(THREE), needs });
+    const markerFound = output.trim().replace('cache-hit=', '');
+    const sharded = { github: push(before), inputs: THREE, step: inShard(step), markerFound, matrix: { shard: 2 } };
+    assertDecision(decide(context, repo.directory, sharded), found !== 'true');
+  }
 });
 
 test('a newer run cancels the same shard, and never another shard or the required check', () => {
