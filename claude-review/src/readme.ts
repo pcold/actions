@@ -19,8 +19,8 @@ export interface CallerInterface {
   readonly names: readonly string[];
 }
 
-const QUOTE = /^\s*(?:>\s?)+/;
-const FENCE = /^(?:\s*(?:[-*+]|\d+[.)])\s)*\s*(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/;
+const CONTAINERS = /^(?:\s*(?:>|(?:[-*+]|\d+[.)])(?=\s)))*/;
+const FENCE = /^\s*(`{3,}|~{3,})\s*([^\s`]*)[^`]*$/;
 const HEADING = /^ {0,3}#{1,6}\s+(.*?)(?:\s+#+)?\s*$/;
 const SHELLS = ['', 'sh', 'bash', 'shell', 'zsh', 'console'];
 
@@ -44,6 +44,11 @@ export function sectionsOf(markdown: string): Section[] {
     | { readonly marker: string; readonly kind: Code['kind']; readonly quoted: boolean; readonly lines: string[] }
     | undefined;
   let columns: readonly string[] | undefined;
+  let paragraph: string[] = [];
+  const closeParagraph = (): void => {
+    section.code.push(...inlineCode(paragraph.join(' ')).map((text) => ({ kind: 'inline', text }) as const));
+    paragraph = [];
+  };
   const closeFence = (): void => {
     if (fence) {
       section.code.push({ kind: fence.kind, text: fence.lines.join('\n') });
@@ -51,11 +56,12 @@ export function sectionsOf(markdown: string): Section[] {
     fence = undefined;
   };
   for (const raw of markdown.split(/\r?\n/)) {
-    const quote = QUOTE.exec(raw)?.[0] ?? '';
-    if (fence?.quoted && !quote) {
+    const containers = CONTAINERS.exec(raw)?.[0] ?? '';
+    const quoted = containers.includes('>');
+    if (fence?.quoted && !quoted) {
       closeFence();
     }
-    const line = fence && !fence.quoted ? raw : raw.slice(quote.length);
+    const line = fence && !fence.quoted ? raw : raw.slice(containers.length);
     if (fence) {
       const end = line.trim();
       if (end.startsWith(fence.marker) && end === end.charAt(0).repeat(end.length)) {
@@ -66,19 +72,23 @@ export function sectionsOf(markdown: string): Section[] {
       continue;
     }
     const [, marker, language = ''] = FENCE.exec(line) ?? [];
+    const heading = HEADING.exec(line)?.[1];
+    const isRow = line.trim().startsWith('|');
+    if (marker || heading !== undefined || isRow || line.trim() === '' || /[^\s>]/.test(containers)) {
+      closeParagraph();
+    }
     if (marker) {
       const kind = SHELLS.includes(language.toLowerCase()) ? 'shell' : 'other';
-      fence = { marker, kind, quoted: quote !== '', lines: [] };
+      fence = { marker, kind, quoted, lines: [] };
       columns = undefined;
       continue;
     }
-    const heading = HEADING.exec(line)?.[1];
     if (heading !== undefined) {
       section = start(heading);
       sections.push(section);
     }
-    section.code.push(...inlineCode(line).map((text) => ({ kind: 'inline', text }) as const));
-    if (!line.trim().startsWith('|')) {
+    paragraph.push(line);
+    if (!isRow) {
       columns = undefined;
     } else if (!columns) {
       columns = cellsOf(line);
@@ -88,6 +98,7 @@ export function sectionsOf(markdown: string): Section[] {
     }
   }
   closeFence();
+  closeParagraph();
   return sections;
 }
 
@@ -97,8 +108,12 @@ export function interfaceOf(file: any): CallerInterface {
 }
 
 export function unnamed(sections: readonly Section[], names: readonly string[]): string[] {
-  const words = new Set(sections.flatMap(({ code }) => code.flatMap(({ text }) => text.match(/[\w-]+/g) ?? [])));
-  return names.filter((name) => !words.has(name));
+  const namesIn = ({ kind, text }: Code): string[] => {
+    const pattern = kind === 'inline' ? /^([\w-]+)(?::|$)/g : /^\s*(?:- )?([\w-]+):/gm;
+    return [...text.matchAll(pattern)].map(([, name = '']) => name);
+  };
+  const named = new Set(sections.flatMap(({ code }) => code.flatMap(namesIn)));
+  return names.filter((name) => !named.has(name));
 }
 
 export function repositoryPaths(sections: readonly Section[], directories: readonly string[]): string[] {
@@ -121,13 +136,16 @@ function slugOf(heading: string): string {
 }
 
 function showsDefault(cell: string, value: string, sections: readonly Section[]): boolean {
-  if (value === '') {
+  const lines = linesOf(value);
+  if (lines.length === 0) {
     return /^empty\b/.test(cell);
   }
-  const anchor = /\]\(#([^)]+)\)/.exec(cell)?.[1];
+  const anchor = /^\[[^\]]*\]\(#([^)]+)\)$/.exec(cell)?.[1];
+  if (anchor === undefined) {
+    return cell === lines.map((line) => `\`${line}\``).join(', ');
+  }
   const linked = sections.find(({ heading }) => slugOf(heading) === anchor)?.code.find(({ kind }) => kind !== 'inline');
-  const shown = anchor === undefined ? inlineCode(cell) : linesOf(linked?.text ?? '');
-  return JSON.stringify(shown) === JSON.stringify(linesOf(value));
+  return linesOf(linked?.text ?? '').join('\n') === lines.join('\n');
 }
 
 export function inputProblems(
@@ -145,7 +163,8 @@ export function inputProblems(
     }
     const { required = false, default: value } = inputs[name] ?? {};
     const { Required = 'no', Default = '' } = row;
-    const problems = (Required === 'yes') === required ? [] : [`\`${name}\` is ${required ? 'required' : 'optional'}`];
+    const isRight = required ? Required === 'yes' : /^(no$|on )/.test(Required);
+    const problems = isRight ? [] : [`\`${name}\` is ${required ? 'required' : 'optional'}`];
     if (required && value === undefined) {
       return Default === '' ? problems : [...problems, `\`${name}\` has no default`];
     }
