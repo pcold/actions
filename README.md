@@ -561,9 +561,28 @@ jobs:
 
 The draft run reports `gradle check (draft)`, so it never passes the required check. If you forget `ready_for_review`, the required check stays missing and the pull request cannot merge until the next push.
 
+### Split the tests across runners
+
+Set `test-shards` to run the task in several jobs at once:
+
+```yaml
+jobs:
+  gradle:
+    uses: pcold/actions/.github/workflows/gradle-ci.yml@main
+    with:
+      java-version: '21'
+      test-shards: 3
+```
+
+Each of the three jobs runs the whole `task`, or `draft-task` on a draft, with its own `-PtestShard`, from `-PtestShard=1/3` to `-PtestShard=3/3`. Your build must read this property and run only that share of the tests. A build that ignores it runs every test in every job. Declare the property as an input of the test task, or the build cache can give one shard the result of another. A limit that the build sets on its test time applies to each job on its own.
+
+The jobs report as `gradle / shard 1/3` and so on. Do not require them. `gradle / gradle check` still reports the result, and it passes only if every shard passes. If a shard fails, the others finish, so you see all failures at once.
+
+`test-shards` must be a whole number from 1 to 256. For any other number, `gradle / gradle check` fails, and the `plan the shards` job gives the reason. GitHub refuses to start the workflow for a value that is not a number. With the default `1`, the `plan the shards` job and the shard job are skipped.
+
 ### Caching
 
-Gradle runs with `--build-cache`. The workflow saves the Gradle caches only on the default branch, and pull requests read them. Keep the `push` trigger for that branch, or there is no cache to read.
+Gradle runs with `--build-cache`. The workflow saves the Gradle caches only on the default branch, and pull requests read them. Keep the `push` trigger for that branch, or there is no cache to read. With `test-shards`, only the first shard saves them and every shard reads them, so the cache holds no test results of the other shards.
 
 `cache-provider` selects how `gradle/actions/setup-gradle` stores them:
 
@@ -581,7 +600,8 @@ Gradle runs with `--build-cache`. The workflow saves the Gradle caches only on t
 | `docs-paths` | no | `*.md`, `**/README.md`, `docs/**/*.md`, `LICENSE` | Globs of files that no Gradle task reads, one on each line |
 | `working-directory` | no | `.` | Directory that contains `gradlew` |
 | `cache-provider` | no | `enhanced` | `enhanced` or `basic` |
-| `timeout-minutes` | no | `30` | Minutes before the job stops, as a number |
+| `timeout-minutes` | no | `30` | Minutes before the job stops, as a number. Each shard gets all of them. |
+| `test-shards` | no | `1` | Number of jobs that share the tests, from `1` to `256` |
 | `self-hosted` | no | `false` | When true, a first job picks a runner. Existing callers that omit it still use `ubuntu-latest`. |
 | `self-hosted-label` | no | `self-hosted` | Label of the self-hosted runner |
 | `may-start` | no | `false` | When true, start a stopped spot instance if none is online |
@@ -598,7 +618,7 @@ A public repository never uses a self-hosted runner, even if the caller sets `se
 
 On a private repository that opts in:
 
-1. If a runner with `self-hosted-label` is online, the Gradle job uses that label.
+1. If a runner with `self-hosted-label` is online, the Gradle job uses that label. With `test-shards`, every shard uses it, so one runner takes the shards one after another.
 2. If none is online and `may-start` is true, the job starts a listed instance only when that instance is already spot. It never creates a standard VM, and it never starts a VM that is not spot. If the zone has no spot capacity for an instance, the job goes on to the next one, and tries those without capacity again every 20 seconds until `stockout-wait-seconds` is over. Any other start error is not retried. A listed spot instance that is already `RUNNING`, `PROVISIONING`, or `STAGING` counts as started, so the job waits for its runner and not for capacity. If that runner does not come online, the job goes back to the instances without capacity for the rest of the time.
 3. If no spot runner comes online, the Gradle job falls back to `ubuntu-latest`. The pick-runner step writes a warning and a job summary that it did, and names the instances that had no spot capacity. If the pick job fails before it chooses, Gradle still runs on `ubuntu-latest` and writes that warning.
 

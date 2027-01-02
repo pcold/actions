@@ -466,7 +466,7 @@ test('the default caller of the reusable workflow is unchanged', () => {
   const fixture = readYaml('../../.github/workflows/gradle-ci-test.yml').jobs.fixture;
   assert.equal(workflow.on.workflow_call.inputs['self-hosted'].default, false);
   assert.match(String(workflow.jobs.gradle.name), /inputs\.check-name/);
-  assert.equal(workflow.jobs.gradle['runs-on'], "${{ needs.pick-runner.outputs.label || 'ubuntu-latest' }}");
+  assert.equal(workflow.jobs.gradle['runs-on'], "${{ inputs.test-shards == 1 && needs.pick-runner.outputs.label || 'ubuntu-latest' }}");
   assert.equal(fixture.with['self-hosted'], undefined);
   assert.deepEqual(Object.keys(fixture.with).sort(), ['check-name', 'java-version', 'working-directory']);
 });

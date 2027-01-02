@@ -11,11 +11,12 @@ import { readYaml, repository } from '../claude-review/src/fixtures.ts';
 import type { Files, Repository } from '../claude-review/src/fixtures.ts';
 
 const workflow = readYaml('../../.github/workflows/gradle-ci.yml');
-const { gradle } = workflow.jobs;
+const { gradle, plan, shard } = workflow.jobs;
 const steps: readonly any[] = gradle.steps;
 const checkout = steps.find(({ uses }) => uses?.startsWith('actions/checkout@'));
 const decideStep = steps.find(({ id }) => id === 'decide');
 const markerStep = steps.find(({ id }) => id === 'marker');
+const verifyStep = steps.find(({ name }) => name === 'Fail unless every shard passed');
 const gradlewStep = steps.find(({ run }) => run?.includes('./gradlew'));
 const stepUsing = (action: string): any => steps.find(({ uses }) => uses?.startsWith(`${action}@`));
 
@@ -27,17 +28,19 @@ interface Context {
   readonly steps?: any;
   readonly runner?: any;
   readonly needs?: any;
+  readonly matrix?: any;
   readonly cancelled?: boolean;
 }
 
 /** These operators mean the same in JavaScript, except that GitHub's `==` ignores case. */
 function evaluate(expression: string, context: Context): unknown {
   const at = (path: string): unknown => path.split('.').reduce((value: any, key) => value?.[key], context) ?? null;
-  const script = expression.replaceAll(/\b(github|inputs|runner|steps|needs)(\.[\w-]+)+/g, (path) => `at('${path}')`);
-  return new Function('at', 'inputs', 'toJSON', 'cancelled', 'always', `return ${script}`)(
+  const script = expression.replaceAll(/\b(github|inputs|runner|steps|needs|matrix)(\.[\w-]+)+/g, (path) => `at('${path}')`);
+  return new Function('at', 'inputs', 'toJSON', 'format', 'cancelled', 'always', `return ${script}`)(
     at,
     context.inputs,
     JSON.stringify,
+    (template: string, value: unknown) => template.replace('{0}', String(value)),
     () => context.cancelled === true,
     () => true,
   );
@@ -96,18 +99,20 @@ const CODE: Files = { 'src/App.java': 'final class App {}\n' };
 const DOCS: Files = { 'README.md': 'Read me again\n' };
 
 interface Decision {
+  readonly step?: any;
+  readonly matrix?: any;
   readonly github: any;
   readonly inputs?: Inputs;
   readonly markerFound?: string;
 }
 
 /** Decides in a clone as deep as the workflow's checkout. */
-function decide(context: TestContext, source: string, { github, inputs, markerFound = '' }: Decision) {
+function decide(context: TestContext, source: string, { step = decideStep, matrix, github, inputs, markerFound = '' }: Decision) {
   const clone = temporaryDirectory(context);
   const depth = String(checkout.with['fetch-depth'] ?? 1);
   execFileSync('git', ['clone', '--quiet', '--depth', depth, pathToFileURL(source).href, clone]);
   const previous = { outputs: { 'cache-hit': markerFound } };
-  return runStep(context, decideStep, { github, inputs: inputsWith(inputs), steps: { previous } }, clone);
+  return runStep(context, step, { github, inputs: inputsWith(inputs), steps: { previous }, matrix }, clone);
 }
 
 function assertDecision(result: ReturnType<typeof decide>, run: boolean): void {
@@ -270,7 +275,7 @@ test('a skip runs neither Java, Gradle nor its setup, and only a push looks for 
 test('a failure stops the job before the marker, because no step hides it or runs after it', () => {
   for (const holder of [gradle, ...steps]) {
     assert.equal(holder['continue-on-error'], undefined);
-    if (holder !== gradle && holder !== steps[0]) {
+    if (holder !== gradle && holder !== steps[0] && holder !== verifyStep) {
       assert.doesNotMatch(String(holder.if), /\b(always|failure|cancelled)\(/);
     }
   }
@@ -360,14 +365,14 @@ for (const [name, github, inputs, expected] of NAMES) {
 }
 
 /** Runs the step in a project whose `gradlew` records its arguments and exits with `exit`. */
-function runGradle(testContext: TestContext, github: any, inputs: Inputs, exit = 0) {
+function runGradle(testContext: TestContext, github: any, inputs: Inputs, exit = 0, step = gradlewStep, matrix?: any) {
   const root = temporaryDirectory(testContext);
-  const context = { github, inputs: inputsWith({ 'working-directory': 'app', ...inputs }) };
+  const context = { github, inputs: inputsWith({ 'working-directory': 'app', ...inputs }), matrix };
   mkdirSync(join(root, 'app'));
   writeFileSync(join(root, 'app/gradlew'), `#!/usr/bin/env bash\nprintf '%s\\n' "$@" > arguments\nexit ${exit}\n`);
   chmodSync(join(root, 'app/gradlew'), 0o755);
   const cwd = join(root, render(gradlewStep['working-directory'], context));
-  const result = runStep(testContext, gradlewStep, context, cwd);
+  const result = runStep(testContext, step, context, cwd);
   const recorded = join(root, 'app/arguments');
   return { ...result, args: existsSync(recorded) ? readFileSync(recorded, 'utf8').trimEnd().split('\n') : undefined };
 }
@@ -403,10 +408,15 @@ test('the step fails if Gradle fails, or if there is no task to run', (context) 
 });
 
 test('the job may only read contents, and the checkout keeps no token', () => {
-  assert.deepEqual(Object.keys(workflow.jobs), ['pick-runner', 'gradle']);
+  assert.deepEqual(Object.keys(workflow.jobs), ['pick-runner', 'gradle', 'plan', 'shard']);
   assert.deepEqual(
-    [workflow.permissions, workflow.jobs['pick-runner'].permissions, gradle.permissions],
-    [{}, { contents: 'read' }, { contents: 'read' }],
+    [workflow.permissions, workflow.jobs['pick-runner'].permissions, plan.permissions],
+    [{}, { contents: 'read' }, {}],
+  );
+  assert.deepEqual([shard.permissions, gradle.permissions], [{ contents: 'read' }, { contents: 'read' }]);
+  assert.deepEqual(
+    shard.steps.find(({ uses }: any) => uses?.startsWith('actions/checkout@')),
+    checkout,
   );
   assert.equal(checkout.with['persist-credentials'], false);
 });
@@ -429,7 +439,7 @@ test('the default caller still runs Gradle on ubuntu-latest under the same check
   };
   assert.equal(render(gradle['runs-on'], skipped), 'ubuntu-latest');
   assert.equal(render(gradle.name, skipped), 'gradle check');
-  assert.equal(gradle.needs, 'pick-runner');
+  assert.deepEqual(gradle.needs, ['pick-runner', 'shard']);
   const gradleIf = String(gradle.if).replace(/^\$\{\{\s*|\s*\}\}$/g, '');
   assert.equal(evaluate(gradleIf, skipped), true);
   assert.equal(evaluate(gradleIf, { ...skipped, cancelled: true }), false);
@@ -486,4 +496,220 @@ test('the job that keeps the required name passes only if the called workflow di
     const { status } = runStep(context, { ...step, env: { RESULT: result } }, { github: pull(), inputs: {} });
     assert.equal(status === 0, result === 'success', result);
   }
+});
+
+const THREE: Inputs = { 'test-shards': 3 };
+const condition = (job: any): string => String(job.if).replace(/^\$\{\{\s*|\s*\}\}$/g, '');
+const inShard = (step: any): any => ({ ...step, env: { ...step.env, ...shard.env } });
+const planStep = plan?.steps[0];
+
+test('test-shards is an optional number with the default 1', () => {
+  assert.deepEqual(workflow.on.workflow_call.inputs['test-shards'], { type: 'number', default: 1 });
+});
+
+test('one shard, by default or on request, skips the plan and the shards', () => {
+  for (const inputs of [{}, { 'test-shards': 1 }] as readonly Inputs[]) {
+    const context = { github: pull(), inputs: inputsWith(inputs), needs: { plan: { result: 'skipped' } } };
+    assert.equal(evaluate(condition(plan), context), false);
+    assert.equal(evaluate(condition(shard), context), false);
+    assert.equal(evaluate(verifyStep.if, { ...context, needs: { shard: { result: 'skipped' } } }), false);
+  }
+});
+
+const COUNTS: readonly (readonly [name: string, value: number, last: number])[] = [
+  ['two shards, the fewest that split', 2, 2],
+  ['three shards', 3, 3],
+  ['256 shards, the most that a matrix can have', 256, 256],
+];
+
+for (const [name, value, last] of COUNTS) {
+  test(name, (context) => {
+    const inputs = inputsWith({ 'test-shards': value });
+    assert.equal(evaluate(condition(plan), { github: pull(), inputs }), true);
+    const { status, output, log } = runStep(context, planStep, { github: pull(), inputs });
+    assert.equal(status, 0, log);
+    const shards = JSON.parse(/^shards=(.+)\n$/.exec(output)?.[1] ?? '');
+    assert.deepEqual(shards, Array.from({ length: last }, (_, index) => index + 1));
+  });
+}
+
+const BAD_COUNTS: readonly (readonly [name: string, value: string | number])[] = [
+  ['test-shards that is empty', ''],
+  ['test-shards of 0', 0],
+  ['test-shards below 0', -1],
+  ['test-shards with a fraction', 2.5],
+  ['test-shards that is a word', 'three'],
+  ['test-shards with a leading zero', '03'],
+  ['test-shards with a space', ' 3'],
+  ['test-shards on two lines', '3\n4'],
+  ['test-shards with an exponent', '1E+21'],
+  ['test-shards over 256', 257],
+];
+
+for (const [name, value] of BAD_COUNTS) {
+  test(name, (context) => {
+    const inputs = inputsWith({ 'test-shards': value });
+    const { status, output, stdout } = runStep(context, planStep, { github: pull(), inputs });
+    assert.deepEqual([status, output], [1, '']);
+    assert.match(stdout, /^::error::test-shards must be a whole number from 1 to 256, not '/);
+    const needs = { plan: { result: 'failure' }, 'pick-runner': { result: 'skipped' }, shard: { result: 'skipped' } };
+    assert.equal(evaluate(condition(shard), { github: pull(), inputs, needs }), false);
+    assert.equal(evaluate(condition(gradle), { github: pull(), inputs, needs }), true);
+    assert.equal(evaluate(verifyStep.if, { github: pull(), inputs, needs }), true);
+  });
+}
+
+test('three shards run as three named jobs with a share each, and one job keeps the required name', (context) => {
+  const inputs = inputsWith(THREE);
+  const { output } = runStep(context, planStep, { github: pull(), inputs });
+  const needs = { plan: { result: 'success', outputs: { shards: output.trim().replace('shards=', '') } } };
+  assert.equal(shard.strategy['fail-fast'], false);
+  assert.equal(evaluate(condition(shard), { github: pull(), inputs, needs }), true);
+  assert.equal(shard.strategy.matrix.shard, '${{ fromJSON(needs.plan.outputs.shards) }}');
+  const indexes: readonly number[] = JSON.parse(needs.plan.outputs.shards);
+  const step = inShard(shard.steps.find(({ run }: any) => run === gradlewStep.run));
+  const jobs = indexes.map((index) => {
+    const matrix = { shard: index };
+    const { args } = runGradle(context, pull(), THREE, 0, step, matrix);
+    return [render(shard.name, { github: pull(), inputs, matrix }), args];
+  });
+  assert.deepEqual(jobs, [
+    ['shard 1/3', ['--build-cache', '-PtestShard=1/3', 'check']],
+    ['shard 2/3', ['--build-cache', '-PtestShard=2/3', 'check']],
+    ['shard 3/3', ['--build-cache', '-PtestShard=3/3', 'check']],
+  ]);
+  assert.equal(render(gradle.name, { github: pull(), inputs }), 'gradle check');
+  assert.equal(gradle.strategy, undefined);
+  assert.equal(runGradle(context, pull(), THREE, 1, step, { shard: 1 }).status, 1);
+});
+
+test('a shard decides like the single job, and the job with the required name leaves Gradle to the shards', (context) => {
+  const [code, docs] = [CODE, DOCS].map((change) => {
+    const repo = repository(context);
+    mergePull(repo, [change]);
+    return repo.directory;
+  });
+  const sharded = { github: pull(), inputs: THREE };
+  const inFirst = { ...sharded, step: inShard(shard.steps.find(({ id }: any) => id === 'decide')), matrix: { shard: 1 } };
+  assertDecision(decide(context, code ?? '', inFirst), true);
+  assertDecision(decide(context, docs ?? '', inFirst), false);
+  assertDecision(decide(context, code ?? '', sharded), false);
+});
+
+const RESULTS: readonly (readonly [name: string, result: string | undefined, fails: boolean])[] = [
+  ['shards that all pass let the required check pass', 'success', false],
+  ['a failing shard fails the required check', 'failure', true],
+  ['a cancelled shard fails the required check', 'cancelled', true],
+  ['skipped shards fail the required check', 'skipped', true],
+  ['a missing result of the shards fails the required check', undefined, true],
+];
+
+for (const [name, result, fails] of RESULTS) {
+  test(name, (context) => {
+    const needs = { 'pick-runner': { result: 'skipped' }, shard: { result } };
+    for (const cancelled of [false, true]) {
+      const sharded = { github: pull(), inputs: inputsWith(THREE), needs, cancelled };
+      assert.equal(evaluate(condition(gradle), sharded), true);
+      assert.equal(evaluate(verifyStep.if, sharded), fails);
+    }
+    const { status, stdout } = runStep(context, verifyStep, { github: pull(), inputs: inputsWith(THREE), needs });
+    assert.equal(status, 1);
+    assert.match(stdout, /^::error::/);
+  });
+}
+
+test('a failing shard does not hide the warning that the pick left no label', () => {
+  const warn = steps.findIndex(({ name }) => name === 'Warn if the pick left no label');
+  assert.ok(warn >= 0 && warn < steps.indexOf(verifyStep));
+  const needs = { 'pick-runner': { result: 'failure', outputs: { label: '' } }, shard: { result: 'failure' } };
+  const inputs = inputsWith({ ...THREE, 'self-hosted': true });
+  assert.equal(evaluate(steps[warn].if, { github: pull(), inputs, needs }), true);
+});
+
+test('no shard starts after a cancelled pick, or in a cancelled run', () => {
+  const inputs = inputsWith(THREE);
+  const starts = (pick: string, cancelled = false): unknown => {
+    const needs = { plan: { result: 'success' }, 'pick-runner': { result: pick } };
+    return evaluate(condition(shard), { github: pull(), inputs, needs, cancelled });
+  };
+  assert.deepEqual(['skipped', 'success', 'failure', 'cancelled'].map((pick) => starts(pick)), [true, true, true, false]);
+  assert.equal(starts('success', true), false);
+});
+
+test('a shard that fails does not hide it, and only the job with the required name marks a commit as passed', () => {
+  for (const holder of [shard, ...shard.steps]) {
+    assert.equal(holder['continue-on-error'], undefined);
+    assert.ok(holder === shard || !/\b(always|failure|cancelled)\(/.test(String(holder.if)));
+  }
+  assert.ok(!shard.steps.some(({ uses }: any) => uses?.startsWith('actions/cache/')));
+});
+
+test('a docs push skips Gradle in every shard if the plan found the marker, whatever runner the shards use', (context) => {
+  const repo = repository(context);
+  const before = repo.commit(BASE);
+  repo.commit(DOCS);
+  assert.deepEqual(plan.steps.slice(1), [markerStep, stepUsing('actions/cache/restore')]);
+  assert.equal(plan['runs-on'], 'ubuntu-latest');
+  assert.equal(render(gradle['runs-on'], { github: push(), inputs: inputsWith(THREE), needs: {} }), plan['runs-on']);
+  const [relay, step] = ['previous', 'decide'].map((name) => shard.steps.find(({ id }: any) => id === name));
+  for (const found of ['true', 'false', '']) {
+    const steps = { previous: { outputs: { 'cache-hit': found } } };
+    const passed = render(plan.outputs['before-passed'], { github: push(), inputs: inputsWith(THREE), steps });
+    const needs = { plan: { outputs: { 'before-passed': passed } } };
+    const { output } = runStep(context, relay, { github: push(before), inputs: inputsWith(THREE), needs });
+    const markerFound = output.trim().replace('cache-hit=', '');
+    const sharded = { github: push(before), inputs: THREE, step: inShard(step), markerFound, matrix: { shard: 2 } };
+    assertDecision(decide(context, repo.directory, sharded), found !== 'true');
+  }
+});
+
+test('a newer run cancels the same shard, and never another shard or the required check', () => {
+  const groupOf = (job: any, github: any, count: number, index?: number): string =>
+    render(job.concurrency.group, {
+      github: { run_id: 1, ...github },
+      inputs: inputsWith({ 'test-shards': count }),
+      matrix: { shard: index },
+    });
+  for (const job of [plan, shard]) {
+    assert.equal(job.concurrency['cancel-in-progress'], true);
+    assert.equal(groupOf(job, pull('opened'), 3, 1), groupOf(job, { ...pull(), run_id: 2 }, 2, 1));
+    const others = [pull('edited'), pull('opened', { number: 8 }), { ...pull(), workflow: 'Nightly' }, push()];
+    const groups = [pull(), ...others].map((github) => groupOf(job, github, 3, 1));
+    assert.equal(new Set(groups).size, groups.length, groups.join('\n'));
+  }
+  const groups = [
+    ...[1, 2, 3].map((index) => groupOf(shard, pull(), 3, index)),
+    groupOf(plan, pull(), 3),
+    groupOf(gradle, pull(), 1),
+    groupOf(gradle, pull(), 3),
+    groupOf(gradle, { ...pull(), run_id: 2 }, 3),
+  ];
+  assert.equal(new Set(groups).size, groups.length, groups.join('\n'));
+});
+
+test('only the first shard on the default branch writes the Gradle cache, and the single job keeps the default', () => {
+  const setup = shard.steps.find(({ uses }: any) => uses === stepUsing('gradle/actions/setup-gradle').uses);
+  const readOnly = (ref_name: string, index: number, repository?: any): string => {
+    const event = { repository: repository === undefined ? { default_branch: 'main' } : repository };
+    return renderAll(setup.with, {
+      github: { ref_name, event },
+      inputs: inputsWith(THREE),
+      matrix: { shard: index },
+    })['cache-read-only'] ?? '';
+  };
+  assert.deepEqual([1, 2, 3].map((index) => readOnly('main', index)), ['false', 'true', 'true']);
+  assert.deepEqual([1, 2, 3].map((index) => readOnly('7/merge', index)), ['true', 'true', 'true']);
+  assert.deepEqual([1, 2].map((index) => readOnly('main', index, null)), ['false', 'true'], 'a schedule has no repository');
+  assert.equal(setup.with['cache-provider'], stepUsing('gradle/actions/setup-gradle').with['cache-provider']);
+  assert.equal(stepUsing('gradle/actions/setup-gradle').with['cache-read-only'], undefined);
+});
+
+test('every shard gets the picked runner and the whole timeout, and the job with the required name a hosted runner', () => {
+  const needs = { 'pick-runner': { result: 'success', outputs: { label: 'self-hosted' } } };
+  const sharded = { github: pull(), inputs: inputsWith({ ...THREE, 'timeout-minutes': 5 }), needs };
+  assert.equal(render(shard['runs-on'], sharded), 'self-hosted');
+  assert.equal(render(shard['runs-on'], { ...sharded, needs: {} }), 'ubuntu-latest');
+  assert.equal(render(shard['timeout-minutes'], sharded), '5');
+  assert.equal(render(gradle['runs-on'], sharded), 'ubuntu-latest');
+  assert.equal(render(gradle['runs-on'], { ...sharded, inputs: inputsWith() }), 'self-hosted');
 });

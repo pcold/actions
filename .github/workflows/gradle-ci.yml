@@ -17,6 +17,7 @@ on:
       working-directory: { type: string, default: . }
       cache-provider: { type: string, default: enhanced }
       timeout-minutes: { type: number, default: 30 }
+      test-shards: { type: number, default: 1 }
       self-hosted: { type: boolean, default: false }
       self-hosted-label: { type: string, default: self-hosted }
       may-start: { type: boolean, default: false }
@@ -86,20 +87,23 @@ jobs:
 
   gradle:
     name: *check-name
-    needs: pick-runner
+    needs: [pick-runner, shard]
     # !cancelled() still runs after a failed pick. After a cancelled pick the job still starts and fails, because GitHub counts a skipped required check as passed.
-    if: ${{ !cancelled() || needs.pick-runner.result == 'cancelled' }}
-    runs-on: ${{ needs.pick-runner.outputs.label || 'ubuntu-latest' }}
+    # With shards it starts even in a cancelled run, so that cancelled or skipped shards fail the required check.
+    if: ${{ !cancelled() || needs.pick-runner.result == 'cancelled' || inputs.test-shards != 1 }}
+    runs-on: ${{ inputs.test-shards == 1 && needs.pick-runner.outputs.label || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
     permissions:
       contents: read
     concurrency:
       # github.workflow is the caller's name. Without the prefix, a caller with a group of its own could cancel itself.
+      # With shards, the run ID stops the late job of an older run from cancelling the job of a newer run.
       group: >-
         gradle-ci-${{ github.workflow }}-${{ inputs.check-name }}-${{
         github.event.pull_request.number || github.ref }}${{
         github.event_name == 'pull_request' && github.event.action == 'edited' && '-edited' || '' }}${{
-        needs.pick-runner.result == 'cancelled' && '-cancelled' || '' }}
+        needs.pick-runner.result == 'cancelled' && '-cancelled' || '' }}${{
+        inputs.test-shards != 1 && format('-run-{0}', github.run_id) || '' }}
       cancel-in-progress: true
     steps:
       - name: Fail if the pick was cancelled
@@ -110,13 +114,22 @@ jobs:
         run: |
           echo "::warning title=Hosted runner::Hosted: pick-runner left no label."
           echo "Hosted: pick-runner left no label." >> "$GITHUB_STEP_SUMMARY"
+      - name: Fail unless every shard passed
+        if: always() && inputs.test-shards != 1 && needs.shard.result != 'success'
+        env:
+          RESULT: ${{ needs.shard.result }}
+        run: |
+          echo "::error::Not every shard passed. The result of the shards is '$RESULT'."
+          exit 1
       # On pull_request this is the merge commit, so HEAD^1 is the base and HEAD^1..HEAD the whole pull request.
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
           persist-credentials: false
       # A docs push cancels the run of the code push before it, so a skip needs proof that the previous commit passed.
-      - name: Name the marker of a passed commit
+      - &marker
+        name: Name the marker of a passed commit
         id: marker
         if: github.event_name == 'push'
         env:
@@ -126,7 +139,8 @@ jobs:
         run: |
           hash=$(printf '%s\n' "$WORKFLOW" "$INPUTS" | sha256sum | cut -d ' ' -f 1)
           echo "prefix=gradle-ci-passed-$hash" >> "$GITHUB_OUTPUT"
-      - name: Look for the marker of the previous commit
+      - &previous
+        name: Look for the marker of the previous commit
         id: previous
         if: github.event_name == 'push'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -134,7 +148,8 @@ jobs:
           path: ${{ runner.temp }}/gradle-ci-passed
           key: ${{ steps.marker.outputs.prefix }}-${{ github.event.before }}
           lookup-only: true
-      - name: Decide whether to run Gradle
+      - &decide
+        name: Decide whether to run Gradle
         id: decide
         env:
           EVENT_NAME: ${{ github.event_name }}
@@ -142,12 +157,16 @@ jobs:
           BEFORE: ${{ github.event.before }}
           BEFORE_PASSED: ${{ steps.previous.outputs.cache-hit }}
           DOCS_PATHS: ${{ inputs.docs-paths }}
+          TEST_SHARDS: ${{ inputs.test-shards }}
         run: |
           decide() {
             echo "run=$1" >> "$GITHUB_OUTPUT"
             echo "$2"
             exit 0
           }
+          if [[ $TEST_SHARDS != 1 && ! $TEST_SHARD ]]; then
+            decide false "Skipping Gradle: the shard jobs take care of it."
+          fi
           case $EVENT_NAME:$EVENT_ACTION in
             pull_request_target:*)
               echo "::error::Call this workflow on pull_request. On pull_request_target it would test the base branch."
@@ -174,7 +193,8 @@ jobs:
             decide false "Skipping Gradle: nothing changed outside docs-paths."
           fi
           decide true "Running Gradle: something changed outside docs-paths, or git could not compare the commits."
-      - if: steps.decide.outputs.run == 'true'
+      - &java
+        if: steps.decide.outputs.run == 'true'
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
@@ -183,7 +203,8 @@ jobs:
         uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
         with:
           cache-provider: ${{ inputs.cache-provider }}
-      - name: Run Gradle
+      - &run-gradle
+        name: Run Gradle
         if: steps.decide.outputs.run == 'true'
         working-directory: ${{ inputs.working-directory }}
         env:
@@ -195,7 +216,7 @@ jobs:
             echo "::error::The task is empty."
             exit 1
           fi
-          ./gradlew --build-cache "${tasks[@]}"
+          ./gradlew --build-cache ${TEST_SHARD:+"-PtestShard=$TEST_SHARD"} "${tasks[@]}"
       # Also after a skip, so that the next docs push can skip too.
       - name: Mark this commit as passed
         if: github.event_name == 'push'
@@ -205,3 +226,70 @@ jobs:
         with:
           path: ${{ runner.temp }}/gradle-ci-passed
           key: ${{ steps.marker.outputs.prefix }}-${{ github.sha }}
+
+  plan:
+    name: plan the shards
+    if: ${{ inputs.test-shards != 1 }}
+    # Hosted, like the job that saves the marker: actions/cache also matches on the path, which differs on a self-hosted runner.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    concurrency:
+      group: >-
+        gradle-ci-${{ github.workflow }}-${{ inputs.check-name }}-${{
+        github.event.pull_request.number || github.ref }}${{
+        github.event_name == 'pull_request' && github.event.action == 'edited' && '-edited' || '' }}-plan
+      cancel-in-progress: true
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+      before-passed: ${{ steps.previous.outputs.cache-hit }}
+    steps:
+      - name: Plan the shards
+        id: plan
+        env:
+          TEST_SHARDS: ${{ inputs.test-shards }}
+        run: |
+          if [[ ! $TEST_SHARDS =~ ^[1-9][0-9]{0,2}$ ]] || (( TEST_SHARDS > 256 )); then
+            echo "::error::test-shards must be a whole number from 1 to 256, not '$TEST_SHARDS'."
+            exit 1
+          fi
+          shards=$(printf ',%s' $(seq "$TEST_SHARDS"))
+          echo "shards=[${shards:1}]" >> "$GITHUB_OUTPUT"
+      - *marker
+      - *previous
+
+  shard:
+    name: shard ${{ matrix.shard }}/${{ inputs.test-shards }}
+    needs: [pick-runner, plan]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.pick-runner.result != 'cancelled' }}
+    runs-on: ${{ needs.pick-runner.outputs.label || 'ubuntu-latest' }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    concurrency:
+      group: >-
+        gradle-ci-${{ github.workflow }}-${{ inputs.check-name }}-${{
+        github.event.pull_request.number || github.ref }}${{
+        github.event_name == 'pull_request' && github.event.action == 'edited' && '-edited' || '' }}-shard-${{ matrix.shard }}
+      cancel-in-progress: true
+    env:
+      TEST_SHARD: ${{ matrix.shard }}/${{ inputs.test-shards }}
+    steps:
+      - *checkout
+      - name: Take over what the plan found
+        id: previous
+        env:
+          BEFORE_PASSED: ${{ needs.plan.outputs.before-passed }}
+        run: echo "cache-hit=$BEFORE_PASSED" >> "$GITHUB_OUTPUT"
+      - *decide
+      - *java
+      - if: steps.decide.outputs.run == 'true'
+        uses: gradle/actions/setup-gradle@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
+        with:
+          cache-provider: ${{ inputs.cache-provider }}
+          cache-read-only: ${{ matrix.shard != 1 || github.event.repository != null && github.ref_name != github.event.repository.default_branch }}
+      - *run-gradle

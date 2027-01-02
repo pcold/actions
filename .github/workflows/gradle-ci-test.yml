@@ -59,6 +59,14 @@ jobs:
       docs-paths: '**'
       working-directory: gradle-ci/fixture
 
+  sharded:
+    uses: ./.github/workflows/gradle-ci.yml
+    with:
+      java-version: '21'
+      check-name: sharded check
+      test-shards: 3
+      working-directory: gradle-ci/fixture
+
   public-guard:
     uses: ./.github/workflows/gradle-ci.yml
     with:
