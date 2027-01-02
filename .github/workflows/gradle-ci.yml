@@ -89,6 +89,7 @@ jobs:
     name: *check-name
     needs: [pick-runner, shard]
     # !cancelled() still runs after a failed pick. After a cancelled pick the job still starts and fails, because GitHub counts a skipped required check as passed.
+    # With shards it starts even in a cancelled run, so that cancelled or skipped shards fail the required check.
     if: ${{ !cancelled() || needs.pick-runner.result == 'cancelled' || inputs.test-shards != 1 }}
     runs-on: ${{ inputs.test-shards == 1 && needs.pick-runner.outputs.label || 'ubuntu-latest' }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
@@ -96,6 +97,7 @@ jobs:
       contents: read
     concurrency:
       # github.workflow is the caller's name. Without the prefix, a caller with a group of its own could cancel itself.
+      # With shards, the run ID stops the late job of an older run from cancelling the job of a newer run.
       group: >-
         gradle-ci-${{ github.workflow }}-${{ inputs.check-name }}-${{
         github.event.pull_request.number || github.ref }}${{
@@ -228,6 +230,7 @@ jobs:
   plan:
     name: plan the shards
     if: ${{ inputs.test-shards != 1 }}
+    # Hosted, like the job that saves the marker: actions/cache also matches on the path, which differs on a self-hosted runner.
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
